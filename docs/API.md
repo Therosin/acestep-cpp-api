@@ -331,7 +331,7 @@ curl -X POST http://localhost:8001/query_result \
 
 `POST /v1/cancel` cancels queued or running work through the same queue and
 subprocess cancellation path used by Gradio. Send one task, several tasks, or
-an empty body to cancel all currently running tasks:
+an explicit `cancel_all` request to cancel all currently running tasks:
 
 ```json
 { "task_id": "550e8400-e29b-41d4-a716-446655440000" }
@@ -340,6 +340,12 @@ an empty body to cancel all currently running tasks:
 ```json
 { "task_id_list": ["task-one", "task-two"] }
 ```
+
+```json
+{ "cancel_all": true }
+```
+
+An empty body is rejected without changing queue state.
 
 The response reports both the successfully cancelled IDs and an entry for each
 requested ID:
@@ -768,6 +774,8 @@ Only **paths** and server-level settings are configured via environment variable
 | `ACESTEP_QUEUE_MAXSIZE` | `200` | Maximum queued tasks |
 | `ACESTEP_AUDIO_STORAGE` | `./storage/audio` | Audio output directory |
 | `ACESTEP_TMPDIR` | `./storage/tmp` | Temporary job directory |
+| `ACESTEP_GRADIO_MAX_UPLOAD_BYTES` | `268435456` | Maximum total size of files in one Gradio upload request |
+| `ACESTEP_GRADIO_UPLOAD_MAX_AGE_MS` | `3600000` | Maximum age of orphaned Gradio upload directories |
 | `ACESTEP_AVG_JOB_SECONDS` | `5.0` | Initial average job time estimate |
 | `ACESTEP_AVG_WINDOW` | `50` | Rolling window for job time averaging |
 | `ACESTEP_MP3_BITRATE` | `128` | MP3 output bitrate |

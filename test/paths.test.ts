@@ -9,6 +9,7 @@ import {
   isPathWithin,
   removePathIfUnder,
   sweepEmptyDirsInTmp,
+  sweepOldChildDirs,
 } from "../src/paths";
 import { isAbsolute, join, resolve } from "path";
 import path from "path";
@@ -156,6 +157,28 @@ describe("sweepEmptyDirsInTmp", () => {
     await sweepEmptyDirsInTmp(root);
     expect(existsSync(join(root, "emptydir"))).toBe(false);
     expect(existsSync(join(root, "hasfiles", "a.txt"))).toBe(true);
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  });
+});
+
+describe("sweepOldChildDirs", () => {
+  test("removes only immediate child directories older than the maximum age", async () => {
+    const root = mkdtempSync(join(tmpdir(), "acestep-old-sweep-"));
+    const oldDir = join(root, "old");
+    const freshDir = join(root, "fresh");
+    await mkdir(oldDir, { recursive: true });
+    await mkdir(freshDir, { recursive: true });
+    await writeFile(join(oldDir, "upload.wav"), "old");
+    await writeFile(join(freshDir, "upload.wav"), "fresh");
+    const now = Date.now();
+    const oldTime = new Date(now - 10_000);
+    const { utimes } = await import("fs/promises");
+    await utimes(oldDir, oldTime, oldTime);
+
+    await sweepOldChildDirs(root, 5_000, now);
+
+    expect(existsSync(oldDir)).toBe(false);
+    expect(existsSync(join(freshDir, "upload.wav"))).toBe(true);
     await rm(root, { recursive: true, force: true }).catch(() => {});
   });
 });

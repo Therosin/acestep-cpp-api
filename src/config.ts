@@ -36,21 +36,9 @@ function modelsDirRaw(): string {
   );
 }
 
-let scanCacheKey = "";
-let scanCache: ModelScanResult = { allGgufs: [] };
-
 function getScan(): ModelScanResult {
   const raw = modelsDirRaw();
-  if (!raw) {
-    scanCacheKey = "";
-    scanCache = { allGgufs: [] };
-    return scanCache;
-  }
-  const key = resolve(raw);
-  if (scanCacheKey === key) return scanCache;
-  scanCacheKey = key;
-  scanCache = scanModelsDirectory(key);
-  return scanCache;
+  return raw ? scanModelsDirectory(resolve(raw)) : { allGgufs: [] };
 }
 
 function joinIfDir(basename: string | undefined): string {
@@ -133,6 +121,14 @@ export const config = {
   },
   queueMaxSize: parseInt(process.env.ACESTEP_QUEUE_MAXSIZE ?? "200", 10),
   queueWorkers: parseInt(process.env.ACESTEP_QUEUE_WORKERS ?? process.env.ACESTEP_API_WORKERS ?? "1", 10),
+  gradioMaxUploadBytes: parseInt(
+    process.env.ACESTEP_GRADIO_MAX_UPLOAD_BYTES ?? String(256 * 1024 * 1024),
+    10,
+  ),
+  gradioUploadMaxAgeMs: parseInt(
+    process.env.ACESTEP_GRADIO_UPLOAD_MAX_AGE_MS ?? String(60 * 60 * 1000),
+    10,
+  ),
 
   /**
    * List of available model names shown by GET /v1/models.
@@ -172,7 +168,6 @@ export const config = {
    * Only populated when `ACESTEP_MODEL_MAP` is not set.
    */
   get scannedModelMap(): Record<string, string> {
-    if (Object.keys(getModelMapRaw()).length > 0) return {};
     const dir = this.modelsDir;
     if (!dir) return {};
     const files = getScan().ditModels ?? [];

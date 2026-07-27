@@ -1,5 +1,5 @@
 import { existsSync } from "fs";
-import { rm, readdir } from "fs/promises";
+import { rm, readdir, stat } from "fs/promises";
 import { dirname, join, resolve, isAbsolute, sep } from "path";
 
 /**
@@ -125,6 +125,28 @@ export async function sweepEmptyDirsInTmp(tmpRoot: string): Promise<void> {
       }
     } catch {
       // ignore
+    }
+  }
+}
+
+/** Remove immediate child directories older than `maxAgeMs`. */
+export async function sweepOldChildDirs(root: string, maxAgeMs: number, now = Date.now()): Promise<void> {
+  let entries: Array<{ isDirectory(): boolean; name: string }>;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const child = join(root, entry.name);
+    try {
+      const info = await stat(child);
+      if (now - info.mtimeMs > maxAgeMs) {
+        await removePathIfUnder(child, root);
+      }
+    } catch {
+      // A concurrent request may already have removed the directory.
     }
   }
 }

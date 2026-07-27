@@ -442,7 +442,11 @@ export async function runPipeline(taskId: string): Promise<void> {
     const needsSource = ["cover", "cover-nofsq", "repaint", "lego", "extract", "complete"].includes(taskType);
     // Retain legacy REST behavior where a source-mode request supplied only
     // reference_audio, while keeping text2music reference audio independent.
-    const rawSourceAudio = explicitSourceAudio || (needsSource ? rawReferenceAudio : "");
+    const referenceUsedAsSource =
+      !explicitSourceAudio && needsSource && Boolean(rawReferenceAudio);
+    const rawSourceAudio =
+      explicitSourceAudio || (referenceUsedAsSource ? rawReferenceAudio : "");
+    const refAudioForSynth = referenceUsedAsSource ? "" : rawReferenceAudio;
     const lora = config.loraPath;
     const reqJson = apiToRequestJson(body, {
       synthModel: resolveSynthModelName(body),
@@ -501,8 +505,8 @@ export async function runPipeline(taskId: string): Promise<void> {
       }
       synthArgs.push("--src-audio", toAbsolutePath(resolvedSrc));
     }
-    if (rawReferenceAudio) {
-      const resolvedRef = resolveReferenceAudioPath(rawReferenceAudio);
+    if (refAudioForSynth) {
+      const resolvedRef = resolveReferenceAudioPath(refAudioForSynth);
       if (
         !isPathWithin(resolvedRef, resolve(config.tmpDir)) &&
         !isPathWithin(resolvedRef, resolve(config.audioStorageDir))

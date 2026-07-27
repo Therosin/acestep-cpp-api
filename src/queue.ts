@@ -1,4 +1,6 @@
+import { join } from "path";
 import { config } from "./config";
+import { removePathIfUnder } from "./paths";
 import * as store from "./store";
 import { cancelPipeline, runPipeline } from "./worker";
 
@@ -56,6 +58,7 @@ export function cancel(taskId: string): boolean {
   if (queuedIndex >= 0) {
     queue.splice(queuedIndex, 1);
     store.setTaskFailed(taskId, "Cancelled");
+    void removePathIfUnder(join(config.tmpDir, taskId), config.tmpDir);
     return true;
   }
   if (active.has(taskId)) {

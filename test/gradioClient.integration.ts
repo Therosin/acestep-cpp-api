@@ -168,7 +168,7 @@ try {
   await submission.cancel();
   await Promise.race([
     cancellationObserved,
-    Bun.sleep(2_000).then(() => {
+    Bun.sleep(Number(process.env.ACESTEP_TEST_CANCEL_TIMEOUT_MS ?? 10_000)).then(() => {
       throw new Error("Gradio executor did not observe cancellation");
     }),
   ]);

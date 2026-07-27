@@ -107,11 +107,19 @@ describe("config modelsList / defaultModel", () => {
     }
   });
 
-  test("scannedModelMap is empty when MODEL_MAP is set", async () => {
-    process.env.ACESTEP_MODEL_MAP = JSON.stringify({ turbo: "turbo.gguf" });
-    const { config } = await import("../src/config");
-    expect(config.scannedModelMap).toEqual({});
-    delete process.env.ACESTEP_MODEL_MAP;
+  test("scannedModelMap retains discovered filenames when MODEL_MAP is set", async () => {
+    const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "acestep-v15-xl-sft-Q6_K.gguf"), "");
+    try {
+      process.env.ACESTEP_MODELS_DIR = dir;
+      process.env.ACESTEP_MODEL_MAP = JSON.stringify({ turbo: "turbo.gguf" });
+      const { config } = await import("../src/config");
+      expect(config.scannedModelMap["acestep-v15-xl-sft-Q6_K.gguf"])
+        .toContain("acestep-v15-xl-sft-Q6_K.gguf");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("defaults to logical base+turbo labels when no map, no dir, no ACESTEP_MODELS", async () => {

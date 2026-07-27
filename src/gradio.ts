@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { basename, dirname, isAbsolute, join, resolve } from "path";
+import { basename, isAbsolute, join, resolve } from "path";
 import { mkdir } from "fs/promises";
 import { config } from "./config";
 import { requireAuth } from "./auth";
@@ -7,7 +7,7 @@ import * as queue from "./queue";
 import * as store from "./store";
 import { generateTaskId, requestNeedsAceLm, runLmHelper } from "./worker";
 import { getGradioEndpoint, gradioApiInfo, gradioConfig, type GradioEndpoint } from "./gradioContract";
-import { isPathWithin, removePathIfUnder } from "./paths";
+import { isPathWithin, removePathIfUnder, sweepOldChildDirs } from "./paths";
 import { INTERNAL_LM_ENABLED_FIELD, snapshotModelSelection } from "./modelState";
 
 interface GradioSubmission {
@@ -26,6 +26,7 @@ export interface GradioEvent {
   abortController: AbortController;
   messages: Array<Record<string, unknown>>;
   createdAt: number;
+  completedAt?: number;
   done: boolean;
 }
 
@@ -50,6 +51,7 @@ function json(data: unknown, status = 200): Response {
 }
 
 function safeNumber(value: unknown, fallback: number): number {
+  if (value === null || value === undefined || value === "") return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -134,7 +136,10 @@ export function mapGradioGenerationOutputs(
   out[8] = files;
   out[9] = details;
   out[10] = "Generation completed";
-  out[11] = items.map((item) => item.seed_value).filter(Boolean).join(",") || "-1";
+  out[11] = items
+    .map((item) => item.seed_value)
+    .filter((seed) => seed !== undefined && seed !== null && String(seed) !== "")
+    .join(",") || "-1";
   for (let i = 36; i <= 43; i++) out[i] = "";
   out[44] = null;
   out[45] = false;
@@ -342,7 +347,7 @@ async function executeWithApiQueue(
     const paths = [body.reference_audio_path, body.src_audio_path]
       .filter((value): value is string => typeof value === "string" && value.includes("gradio-upload"));
     for (const path of paths) {
-      await removePathIfUnder(dirname(path), config.tmpDir);
+      await removePathIfUnder(path, config.tmpDir);
     }
   }
 }
@@ -391,6 +396,7 @@ async function runEvent(
     });
   } finally {
     event.done = true;
+    event.completedAt = Date.now();
   }
 }
 
@@ -417,25 +423,38 @@ function sseResponse(sessionHash: string): Response {
       };
       closeStream = close;
       activeSseClosers.add(close);
-      controller.enqueue(encoder.encode(": connected\n\n"));
+      try {
+        controller.enqueue(encoder.encode(": connected\n\n"));
+      } catch {
+        close();
+        return;
+      }
       const flush = () => {
         if (closed) return;
-        for (const event of events.values()) {
-          if (event.sessionHash !== sessionHash) continue;
-          const cursor = sent.get(event.id) ?? 0;
-          for (let i = cursor; i < event.messages.length; i++) {
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify(event.messages[i])}\n\n`),
-            );
+        try {
+          for (const event of events.values()) {
+            if (event.sessionHash !== sessionHash) continue;
+            const cursor = sent.get(event.id) ?? 0;
+            for (let i = cursor; i < event.messages.length; i++) {
+              controller.enqueue(
+                encoder.encode(`data: ${JSON.stringify(event.messages[i])}\n\n`),
+              );
+            }
+            sent.set(event.id, event.messages.length);
           }
-          sent.set(event.id, event.messages.length);
+        } catch {
+          close();
         }
       };
       flush();
       timer = setInterval(flush, 25);
       heartbeat = setInterval(() => {
         if (closed) return;
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ msg: "heartbeat" })}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ msg: "heartbeat" })}\n\n`));
+        } catch {
+          close();
+        }
       }, 15_000);
       timer.unref?.();
       heartbeat.unref?.();
@@ -461,9 +480,17 @@ export function closeGradioStreams(): void {
 }
 
 async function upload(req: Request): Promise<Response> {
+  const declaredBytes = Number(req.headers.get("Content-Length") ?? 0);
+  if (Number.isFinite(declaredBytes) && declaredBytes > config.gradioMaxUploadBytes) {
+    return json({ error: `upload exceeds ${config.gradioMaxUploadBytes} bytes` }, 413);
+  }
   const form = await req.formData();
   const files = form.getAll("files").filter((value): value is File => value instanceof File);
   if (!files.length) return json({ error: "files required" }, 400);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  if (totalBytes > config.gradioMaxUploadBytes) {
+    return json({ error: `upload exceeds ${config.gradioMaxUploadBytes} bytes` }, 413);
+  }
   const uploadId = randomUUID();
   const uploadDir = join(config.tmpDir, "gradio-upload", uploadId);
   await mkdir(uploadDir, { recursive: true });
@@ -471,9 +498,11 @@ async function upload(req: Request): Promise<Response> {
   for (let i = 0; i < files.length; i++) {
     const file = files[i]!;
     const rawName = file.name && file.name !== "blob" ? basename(file.name) : `upload-${i}.bin`;
-    const target = join(uploadDir, rawName);
+    const safeName = !rawName || rawName === "." || rawName === ".." ? `upload-${i}.bin` : rawName;
+    const target = resolve(join(uploadDir, safeName));
+    if (!isPathWithin(target, uploadDir)) return json({ error: "invalid file name" }, 400);
     await Bun.write(target, file);
-    stored.push(`gradio-upload/${uploadId}/${rawName}`.replace(/\\/g, "/"));
+    stored.push(`gradio-upload/${uploadId}/${safeName}`.replace(/\\/g, "/"));
   }
   return json(stored);
 }
@@ -589,10 +618,23 @@ export function createGradioHandler(
 
 export const handleGradioRequest = createGradioHandler();
 
-const cleanupTimer = setInterval(() => {
-  const cutoff = Date.now() - 60 * 60 * 1000;
+export function shouldExpireGradioEvent(event: GradioEvent, cutoff: number): boolean {
+  return event.done && (event.completedAt ?? event.createdAt) < cutoff;
+}
+
+export async function cleanupExpiredGradioState(now = Date.now()): Promise<void> {
+  const cutoff = now - 60 * 60 * 1000;
   for (const [id, event] of events) {
-    if (event.createdAt < cutoff) events.delete(id);
+    if (shouldExpireGradioEvent(event, cutoff)) events.delete(id);
   }
+  await sweepOldChildDirs(
+    join(config.tmpDir, "gradio-upload"),
+    config.gradioUploadMaxAgeMs,
+    now,
+  );
+}
+
+const cleanupTimer = setInterval(() => {
+  void cleanupExpiredGradioState();
 }, 10 * 60 * 1000);
 cleanupTimer.unref?.();

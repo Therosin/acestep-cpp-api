@@ -333,7 +333,11 @@ async function handle(req: Request): Promise<Response> {
         return detailRes("audio_format flac is not supported by acestep.cpp; use mp3 or wav", 415);
       }
 
-      body = snapshotModelSelection(body);
+      try {
+        body = snapshotModelSelection(body);
+      } catch (error) {
+        return detailRes(error instanceof Error ? error.message : String(error), 400);
+      }
       if (body[INTERNAL_LM_ENABLED_FIELD] === false && requestNeedsAceLm(body)) {
         return detailRes("This request requires ace-lm, but the active LM is disabled", 400);
       }
@@ -384,6 +388,10 @@ async function handle(req: Request): Promise<Response> {
   }
 
   if (path === "/v1/cancel" && req.method === "POST") {
+    const ct = req.headers.get("Content-Type") ?? "";
+    if (!ct.includes("application/json") && !ct.includes("application/x-www-form-urlencoded")) {
+      return detailRes("Unsupported Content-Type", 415);
+    }
     let body: Record<string, unknown>;
     try {
       body = await parseBody(req);
@@ -412,6 +420,9 @@ async function handle(req: Request): Promise<Response> {
       ids = [String(body.task_id)];
     }
 
+    if (!ids.length && body.cancel_all !== true) {
+      return detailRes("task_id_list, task_id, or cancel_all=true is required", 400);
+    }
     const results = ids.length
       ? ids.map((taskId) => ({ task_id: taskId, cancelled: queue.cancel(taskId) }))
       : queue.cancelActive().map((taskId) => ({ task_id: taskId, cancelled: true }));

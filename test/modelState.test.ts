@@ -76,4 +76,13 @@ describe("active model defaults", () => {
     expect(explicit.lm_model_path).toBe(join("somewhere", "lm-a.gguf"));
     expect(explicit[INTERNAL_LM_ENABLED_FIELD]).toBe(true);
   });
+
+  test("rejects unknown explicit task model selections before queueing", () => {
+    expect(() => snapshotModelSelection({ model: "not-advertised" })).toThrow(
+      'Unknown model "not-advertised"',
+    );
+    expect(() => snapshotModelSelection({ lm_model_path: "not-advertised.gguf" })).toThrow(
+      'Unknown LM model "not-advertised.gguf"',
+    );
+  });
 });

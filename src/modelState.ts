@@ -75,6 +75,17 @@ export function snapshotModelSelection(body: Record<string, unknown>): Record<st
   const explicitModel = stringField(body, "model", "model");
   const explicitLm = stringField(body, "lm_model_path", "lmModelPath");
 
+  if (explicitModel && !config.modelsList.includes(explicitModel)) {
+    throw new Error(
+      `Unknown model "${explicitModel}". Available: ${config.modelsList.join(", ") || "(none)"}`,
+    );
+  }
+  if (explicitLm && !config.lmModelsList.includes(basename(explicitLm))) {
+    throw new Error(
+      `Unknown LM model "${explicitLm}". Available: ${config.lmModelsList.join(", ") || "(none)"}`,
+    );
+  }
+
   if (!explicitModel) snapshot.model = active.model;
   if (explicitLm) {
     snapshot[INTERNAL_LM_ENABLED_FIELD] = true;

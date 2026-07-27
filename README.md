@@ -106,6 +106,8 @@ Common settings:
 | `ACESTEP_TMPDIR` | `./storage/tmp` | Per-task temporary files |
 | `ACESTEP_QUEUE_MAXSIZE` | `200` | Maximum queued and running tasks |
 | `ACESTEP_QUEUE_WORKERS` | `1` | Concurrent subprocess pipelines |
+| `ACESTEP_GRADIO_MAX_UPLOAD_BYTES` | `268435456` | Maximum bytes accepted by one Gradio upload request |
+| `ACESTEP_GRADIO_UPLOAD_MAX_AGE_MS` | `3600000` | Age after which orphaned Gradio upload directories are removed |
 
 Model-specific overrides and the full endpoint contract are documented in [docs/API.md](docs/API.md).
 
