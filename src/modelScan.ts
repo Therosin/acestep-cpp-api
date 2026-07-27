@@ -8,6 +8,7 @@ import { resolve } from "path";
 export type ModelScanResult = {
   /** Basenames only (exist under scanned dir). */
   lm?: string;
+  lmModels?: string[];
   embedding?: string;
   vae?: string;
   ditBase?: string;
@@ -38,6 +39,10 @@ function pickVae(files: string[]): string | undefined {
 
 function pickDitBase(files: string[]): string | undefined {
   return files.find((f) => /v15-base|v15_base/i.test(f));
+}
+
+function pickLmModels(files: string[]): string[] {
+  return files.filter((f) => /acestep.*lm.*\.gguf$/i.test(f));
 }
 
 function pickDitSft(files: string[]): string | undefined {
@@ -74,6 +79,7 @@ export function scanModelsDirectory(absDir: string): ModelScanResult {
   return {
     allGgufs: files,
     lm: pickLm(files),
+    lmModels: pickLmModels(files),
     embedding: pickEmbedding(files),
     vae: pickVae(files),
     ditBase: base,

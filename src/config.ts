@@ -1,5 +1,5 @@
 /** Environment-based API, runtime, model, queue, and storage configuration. */
-import { join, resolve } from "path";
+import { basename, join, resolve } from "path";
 import { scanModelsDirectory, type ModelScanResult } from "./modelScan";
 import {
   resolveModelFile,
@@ -77,6 +77,16 @@ export const config = {
     return joinIfDir(getScan().lm);
   },
 
+  /** Installed LM GGUF basenames advertised by `/v1/models`. */
+  get lmModelsList(): string[] {
+    const explicit = this.lmModelPath?.trim();
+    const scanned = getScan().lmModels ?? [];
+    return [...new Set([
+      ...(explicit ? [basename(explicit)] : []),
+      ...scanned,
+    ])].sort();
+  },
+
   /**
    * Env `ACESTEP_MODEL_MAP` wins; then autofill `acestep-v15-base` / `acestep-v15-turbo` / `acestep-v15-turbo-shift3`
    * from scanned basenames.
@@ -135,7 +145,12 @@ export const config = {
     const mm = this.modelMap;
     const keys = Object.keys(mm).filter((k) => mm[k]?.trim());
     if (keys.length > 0) {
-      const sorted = [...keys].sort();
+      const representedFiles = new Set(
+        Object.values(mm).filter(Boolean).map((path) => basename(path).toLowerCase()),
+      );
+      const additionalFiles = (getScan().ditModels ?? [])
+        .filter((name) => !representedFiles.has(name.toLowerCase()));
+      const sorted = [...new Set([...keys, ...additionalFiles])].sort();
       return allowed ? sorted.filter((k) => allowed.has(k)) : sorted;
     }
 

@@ -22,12 +22,14 @@ This service emulates the [ACE-Step 1.5 HTTP API](https://github.com/ace-step/AC
 - [Task Status Codes](#3-task-status-codes)
 - [Create Generation Task](#4-create-generation-task)
 - [Batch Query Task Results](#5-batch-query-task-results)
+- [Cancel Tasks](#cancel-tasks)
 - [Format Input](#6-format-input)
 - [Get Random Sample](#7-get-random-sample)
 - [List Available Models](#8-list-available-models)
 - [Server Statistics](#9-server-statistics)
 - [Download Audio Files](#10-download-audio-files)
 - [Health Check](#11-health-check)
+- [Gradio 6.2 Compatibility](#gradio-62-compatibility)
 - [Environment Variables](#12-environment-variables)
 
 ---
@@ -325,6 +327,39 @@ curl -X POST http://localhost:8001/query_result \
 
 ---
 
+## Cancel Tasks
+
+`POST /v1/cancel` cancels queued or running work through the same queue and
+subprocess cancellation path used by Gradio. Send one task, several tasks, or
+an empty body to cancel all currently running tasks:
+
+```json
+{ "task_id": "550e8400-e29b-41d4-a716-446655440000" }
+```
+
+```json
+{ "task_id_list": ["task-one", "task-two"] }
+```
+
+The response reports both the successfully cancelled IDs and an entry for each
+requested ID:
+
+```json
+{
+  "data": {
+    "cancelled": true,
+    "task_ids": ["task-one"],
+    "results": [
+      { "task_id": "task-one", "cancelled": true }
+    ]
+  },
+  "code": 200,
+  "error": null
+}
+```
+
+---
+
 ## 6. Format Input
 
 ### 6.1 Endpoint
@@ -424,7 +459,11 @@ curl -X POST http://localhost:8001/create_random_sample \
 
 - **URL**: `GET /v1/models`
 
-Returns the DiT models available on this server. The list is discovered automatically by scanning `ACESTEP_MODELS_DIR` for `.gguf` files. `ACESTEP_MODEL_MAP` (if set) overrides discovery with explicit logical names. `ACESTEP_MODELS` acts as a filter/gate on the discovered list.
+Returns the installed DiT and LM GGUFs available on this server and identifies
+the process-wide defaults used by future model-less submissions. The list is
+discovered automatically by scanning `ACESTEP_MODELS_DIR`. Logical
+`ACESTEP_MODEL_MAP` entries are retained, and unmapped DiT GGUFs are also
+advertised. `ACESTEP_MODELS` acts as a filter/gate on the DiT list.
 
 ### 8.2 Response
 
@@ -432,10 +471,15 @@ Returns the DiT models available on this server. The list is discovered automati
 {
   "data": {
     "models": [
-      { "name": "acestep-v15-turbo-Q8_0.gguf", "is_default": true  },
-      { "name": "acestep-v15-turbo-shift3-Q8_0.gguf", "is_default": false }
+      { "name": "acestep-v15-turbo", "is_default": true, "is_active": true, "is_loaded": true },
+      { "name": "acestep-v15-xl-sftturbo50-Q6_K.gguf", "is_default": false, "is_active": false, "is_loaded": true }
     ],
-    "default_model": "acestep-v15-turbo-Q8_0.gguf"
+    "default_model": "acestep-v15-turbo",
+    "lm_models": [
+      { "name": "acestep-5Hz-lm-1.7B-BF16.gguf", "is_active": true, "is_loaded": true }
+    ],
+    "loaded_lm_model": "acestep-5Hz-lm-1.7B-BF16.gguf",
+    "llm_initialized": true
   },
   "code": 200,
   "error": null,
@@ -452,8 +496,8 @@ curl http://localhost:8001/v1/models
 
 ### 8.4 Model discovery order
 
-1. **`ACESTEP_MODEL_MAP`** (explicit) — JSON map of `{"logical-name": "file.gguf", …}`. The logical names are exposed as the model names. Use this when you want human-friendly names instead of raw filenames.
-2. **`ACESTEP_MODELS_DIR` scan** (automatic) — `.gguf` files found in the models directory are listed by their filename (e.g. `acestep-v15-turbo-Q8_0.gguf`). Sorted alphabetically.
+1. **`ACESTEP_MODEL_MAP`** (explicit) — JSON map of `{"logical-name": "file.gguf", …}`. The logical names are exposed as model names.
+2. **`ACESTEP_MODELS_DIR` scan** (automatic) — recognized DiT files not already represented by a logical map entry are listed by filename. Recognized LM files populate `lm_models`.
 3. **Fallback** — `[defaultModel]` when no directory is set and no map is configured.
 
 `ACESTEP_MODELS` (comma-separated names) acts as a **filter/gate** on whichever source is discovered (map keys or scanned filenames). Only names present in the filter are returned.
@@ -493,6 +537,31 @@ Or gate the list to a subset:
 export ACESTEP_MODELS_DIR="$HOME/models/acestep"
 export ACESTEP_MODELS="acestep-v15-turbo-Q8_0.gguf,acestep-v15-turbo-shift3-Q8_0.gguf"
 ```
+
+### 8.6 Selecting defaults for Gradio and model-less HTTP
+
+`POST /v1/init` updates process-wide defaults for future submissions:
+
+```bash
+curl -X POST http://localhost:8001/v1/init \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "acestep-v15-turbo",
+    "init_llm": true,
+    "lm_model_path": "acestep-5Hz-lm-1.7B-BF16.gguf"
+  }'
+```
+
+`model` and `lm_model_path` must name entries advertised by `GET /v1/models`.
+Omitted fields retain their current selection. `init_llm: false` disables the
+LM for future model-less submissions without forgetting its selected GGUF.
+Operations that require the LM then fail explicitly until it is enabled again.
+
+Each task snapshots the active defaults when it enters the queue. A later
+`/v1/init` does not alter queued or running tasks. Explicit `model` and
+`lm_model_path` fields on `/release_task` override the defaults for that one
+HTTP request. State resets to startup configuration when the API process
+restarts.
 
 ---
 
@@ -579,6 +648,79 @@ Runs `ace-synth` without arguments (which prints its usage and exits non-zero) t
   "extra": null
 }
 ```
+
+---
+
+## Gradio 6.2 Compatibility
+
+Connect `@gradio/client` to the server root, not to `/gradio_api`:
+
+```ts
+import { Client } from "@gradio/client";
+
+const client = await Client.connect("http://127.0.0.1:8001");
+const result = await client.predict("/generation_wrapper", {
+  captions: "cinematic synthwave with a slow build",
+  lyrics: "",
+  reference_audio: null,
+});
+```
+
+The façade is pinned to the ACE-Step 1.5 application contract using Gradio
+`6.2.0`. It advertises only:
+
+- `/generation_wrapper`
+- `/create_sample`
+- `/format_caption`
+- `/format_lyrics`
+- `/load_random_simple_description`
+
+The supported transport includes:
+
+- `GET /config`
+- `GET /gradio_api/info`
+- `POST /gradio_api/upload`
+- `POST /gradio_api/queue/join`
+- `GET /gradio_api/queue/data`
+- `POST /gradio_api/cancel`
+- `POST /gradio_api/reset`
+- `GET /gradio_api/file=<path>`
+
+Metadata discovery, named/default argument serialization, automatic `File`
+upload, shared SSE results, cancellation, and generated-audio `FileData` URLs
+are exercised with `@gradio/client` `2.2.0` by `bun run test`.
+
+To exercise the same client against real `ace-lm` and `ace-synth` processes,
+start the configured API and run:
+
+```powershell
+$env:ACESTEP_TEST_API_URL = "http://127.0.0.1:8001"
+bun run test:gradio-runtime
+```
+
+That runtime check calls all five named functions, downloads the generated
+audio from a short `text2music` request, removes its test output, and cancels
+an active C++ generation. It does not exercise every source-audio task mode.
+
+All five named functions share the HTTP task queue and C++ worker layer.
+`/create_sample`, `/format_caption`, and `/format_lyrics` invoke `ace-lm`
+without running `ace-synth`. `/generation_wrapper` uses the normal generation
+pipeline.
+
+Python-only generation controls remain present in metadata because ACE-Step
+clients send them. Defaults that have no separate C++ control are accepted
+where their effect is neutral. A request is rejected with a visible Gradio
+error when it asks for unsupported score generation, non-linear schedulers,
+velocity clamping/smoothing, Adaptive Dual Guidance, custom CFG intervals, a
+non-48 kHz MP3 rate, complete-track class lists, custom normalization, fades,
+non-balanced repaint controls, custom Python instructions/debug behavior,
+custom LM chunking, disabled LM batching, or automatic background batch
+generation. LRC output is currently empty because `acestep.cpp` does not
+produce it.
+
+This surface is not a generic Gradio host. It does not serve a Blocks UI,
+arbitrary Python functions, Hugging Face Spaces behavior, training, model
+downloads, or LoRA management.
 
 ---
 

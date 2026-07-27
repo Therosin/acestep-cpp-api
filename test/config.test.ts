@@ -154,6 +154,24 @@ describe("config modelsList / defaultModel", () => {
     }
   });
 
+  test("advertises unmapped discovered DiT GGUFs alongside logical aliases", async () => {
+    const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "acestep-v15-turbo-Q8_0.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-xl-sftturbo50-Q6_K.gguf"), "");
+    try {
+      delete process.env.ACESTEP_MODEL_MAP;
+      process.env.ACESTEP_MODELS_DIR = dir;
+      const { config } = await import("../src/config");
+      expect(config.modelsList).toEqual([
+        "acestep-v15-turbo",
+        "acestep-v15-xl-sftturbo50-Q6_K.gguf",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("uses SFT as the default and base-capable task model when no base GGUF exists", async () => {
     const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
     mkdirSync(dir, { recursive: true });

@@ -5,6 +5,7 @@ import { config } from "./config";
 import * as store from "./store";
 import { mergeMetadata } from "./normalize";
 import { parseFormBoolean } from "./parseBool";
+import { INTERNAL_LM_ENABLED_FIELD } from "./modelState";
 import { resolveModelFile, resolveReferenceAudioPath, toAbsolutePath, isPathWithin, removePathIfUnder } from "./paths";
 import {
   type AceRequest,
@@ -12,6 +13,26 @@ import {
   type AceStep15Request,
   validateAceRequest,
 } from "./aceRequest";
+
+const activeProcesses = new Map<string, ReturnType<typeof Bun.spawn>>();
+const cancelledTasks = new Set<string>();
+
+export function cancelPipeline(taskId: string): boolean {
+  cancelledTasks.add(taskId);
+  const proc = activeProcesses.get(taskId);
+  if (proc) {
+    try {
+      proc.kill();
+    } catch {
+      // The process may have exited between lookup and kill.
+    }
+  }
+  return proc != null;
+}
+
+function throwIfCancelled(taskId: string): void {
+  if (cancelledTasks.has(taskId)) throw new Error("Cancelled");
+}
 
 function wantsAceLm(body: Record<string, unknown>, audioCodes: string): boolean {
   if (audioCodes.trim()) return false;
@@ -24,6 +45,13 @@ function wantsAceLm(body: Record<string, unknown>, audioCodes: string): boolean 
   }
   const taskType = String(body.task_type ?? body.taskType ?? "text2music").toLowerCase();
   return taskType === "lego" || taskType === "complete";
+}
+
+/** Whether this submission needs ace-lm, based only on public request fields. */
+export function requestNeedsAceLm(body: Record<string, unknown>): boolean {
+  const raw = body.audio_code_string ?? body.audioCodeString;
+  const audioCodes = Array.isArray(raw) ? raw.map(String).join(",") : String(raw ?? "");
+  return wantsAceLm(body, audioCodes);
 }
 
 /** API body (snake_case / camelCase) -> acestep.cpp request JSON. */
@@ -128,6 +156,7 @@ export function apiToRequestJson(
 
 /** Whether to run ace-lm before synthesis under the official task-mode rules. */
 export function shouldRunAceLm(body: Record<string, unknown>, reqJson: Record<string, unknown>): boolean {
+  if (body[INTERNAL_LM_ENABLED_FIELD] === false) return false;
   return wantsAceLm(body, String(reqJson.audio_codes ?? ""));
 }
 
@@ -191,6 +220,7 @@ async function exec(
   args: string[],
   meta: { taskId: string; phase: "ace-lm" | "ace-synth" }
 ): Promise<void> {
+  throwIfCancelled(meta.taskId);
   const quiet = process.env.ACESTEP_QUIET_SUBPROCESS === "1";
   const tag = `[acestep-api] ${meta.taskId} ${meta.phase}`;
   if (!quiet) {
@@ -202,24 +232,30 @@ async function exec(
     stdout: quiet ? "pipe" : "inherit",
     stderr: quiet ? "pipe" : "inherit",
   });
-  let captured = "";
-  if (quiet) {
-    const [out, err] = await Promise.all([
-      new Response(proc.stdout as ReadableStream<Uint8Array>).text(),
-      new Response(proc.stderr as ReadableStream<Uint8Array>).text(),
-    ]);
-    captured = (err || out).trim();
-  }
-  const code = await proc.exited;
-  if (!quiet && code !== 0) {
-    console.error(`${tag} exited with code ${code}`);
-  }
-  if (code !== 0) {
-    throw new Error(
-      captured
-        ? `exit ${code}: ${captured}`
-        : `exit ${code} (unset ACESTEP_QUIET_SUBPROCESS or set to 0 to stream ace-lm/ace-synth logs)`
-    );
+  activeProcesses.set(meta.taskId, proc);
+  try {
+    let captured = "";
+    if (quiet) {
+      const [out, err] = await Promise.all([
+        new Response(proc.stdout as ReadableStream<Uint8Array>).text(),
+        new Response(proc.stderr as ReadableStream<Uint8Array>).text(),
+      ]);
+      captured = (err || out).trim();
+    }
+    const code = await proc.exited;
+    throwIfCancelled(meta.taskId);
+    if (!quiet && code !== 0) {
+      console.error(`${tag} exited with code ${code}`);
+    }
+    if (code !== 0) {
+      throw new Error(
+        captured
+          ? `exit ${code}: ${captured}`
+          : `exit ${code} (unset ACESTEP_QUIET_SUBPROCESS or set to 0 to stream ace-lm/ace-synth logs)`
+      );
+    }
+  } finally {
+    if (activeProcesses.get(meta.taskId) === proc) activeProcesses.delete(meta.taskId);
   }
 }
 
@@ -269,6 +305,123 @@ async function readResultMetas(requestJsonPath: string): Promise<{
   }
 }
 
+export type LmHelperKind = "create_sample" | "format_caption" | "format_lyrics";
+
+function update(value: unknown, extra: Record<string, unknown> = {}) {
+  return { value, __type__: "update", ...extra };
+}
+
+/**
+ * Run an ACE-Step authoring helper through `ace-lm` without invoking
+ * `ace-synth`. The result is stored as the ordered Gradio output array.
+ */
+export async function runLmHelper(taskId: string): Promise<void> {
+  const t = store.getTask(taskId);
+  if (!t || t.status !== 0) return;
+
+  const body = mergeMetadata(t._body ?? {});
+  const kind = String(body._gradio_helper_kind ?? "") as LmHelperKind;
+  const jobDir = join(config.tmpDir, taskId);
+  const requestPath = join(jobDir, "request.json");
+  const started = Date.now();
+
+  try {
+    if (!["create_sample", "format_caption", "format_lyrics"].includes(kind)) {
+      throw new Error(`Unknown LM helper: ${kind || "(missing)"}`);
+    }
+    throwIfCancelled(taskId);
+    await mkdir(jobDir, { recursive: true });
+
+    const reqJson = apiToRequestJson(body, {
+      lmModel: resolveLmModelName(body),
+    });
+    await writeFile(requestPath, JSON.stringify(reqJson));
+
+    const modelsDir = config.modelsDir ? toAbsolutePath(config.modelsDir) : "";
+    if (!modelsDir) {
+      throw new Error("ACESTEP_MODELS_DIR is required by the official acestep.cpp runtime");
+    }
+    const aceLm = join(
+      config.acestepBinDir,
+      process.platform === "win32" ? "ace-lm.exe" : "ace-lm",
+    );
+    await exec(jobDir, aceLm, ["--models", modelsDir, "--request", toAbsolutePath(requestPath)], {
+      taskId,
+      phase: "ace-lm",
+    });
+    throwIfCancelled(taskId);
+
+    const numbered = await listNumberedRequestJsons(jobDir);
+    const resultPath = numbered[0] ?? requestPath;
+    const parsed = JSON.parse(await readFile(resultPath, "utf8")) as Record<string, unknown>;
+    const caption = String(parsed.caption ?? reqJson.caption ?? "");
+    const sourceLyrics = String(parsed.lyrics ?? reqJson.lyrics ?? "");
+    const instrumental = parseFormBoolean(body.instrumental, false);
+    const lyrics = instrumental && kind === "create_sample" ? "" : sourceLyrics;
+    const bpm = Number(parsed.bpm ?? reqJson.bpm ?? 0);
+    const duration = Number(parsed.duration ?? reqJson.duration ?? -1);
+    const keyScale = String(parsed.keyscale ?? parsed.key_scale ?? reqJson.keyscale ?? "");
+    const language = String(
+      parsed.vocal_language ?? parsed.language ?? reqJson.vocal_language ?? body.vocal_language ?? "en",
+    );
+    const timeSignature = String(
+      parsed.timesignature ?? parsed.time_signature ?? reqJson.timesignature ?? "",
+    );
+
+    let data: unknown[];
+    if (kind === "create_sample") {
+      data = [
+        caption,
+        lyrics,
+        Number.isFinite(bpm) ? bpm : 0,
+        Number.isFinite(duration) ? duration : -1,
+        keyScale,
+        language,
+        language,
+        timeSignature,
+        instrumental,
+        update(null, { interactive: true }),
+        true,
+        true,
+        false,
+        "Sample created",
+        update("Custom"),
+      ];
+    } else if (kind === "format_caption") {
+      data = [
+        caption,
+        Number.isFinite(bpm) ? bpm : 0,
+        Number.isFinite(duration) ? duration : -1,
+        keyScale,
+        language,
+        timeSignature,
+        true,
+        "Caption formatted",
+      ];
+    } else {
+      data = [
+        lyrics,
+        Number.isFinite(bpm) ? bpm : 0,
+        Number.isFinite(duration) ? duration : -1,
+        keyScale,
+        language,
+        timeSignature,
+        false,
+        "Lyrics formatted",
+      ];
+    }
+
+    store.setTaskResult(taskId, JSON.stringify(data));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    store.setTaskFailed(taskId, message);
+  } finally {
+    cancelledTasks.delete(taskId);
+    store.recordJobDuration(Date.now() - started);
+    await removePathIfUnder(jobDir, config.tmpDir);
+  }
+}
+
 export async function runPipeline(taskId: string): Promise<void> {
   const t = store.getTask(taskId);
   if (!t || t.status !== 0) return;
@@ -280,9 +433,16 @@ export async function runPipeline(taskId: string): Promise<void> {
   const started = Date.now();
 
   try {
+    throwIfCancelled(taskId);
     await mkdir(jobDir, { recursive: true });
-    /** Uploaded or path-based source for cover/repaint/lego. */
-    const rawSourceAudio = String(body.src_audio_path ?? body.reference_audio_path ?? "").trim();
+    /** Uploaded or path-based source and independent timbre reference audio. */
+    const explicitSourceAudio = String(body.src_audio_path ?? "").trim();
+    const rawReferenceAudio = String(body.reference_audio_path ?? "").trim();
+    const taskType = String(body.task_type ?? body.taskType ?? "text2music").toLowerCase();
+    const needsSource = ["cover", "cover-nofsq", "repaint", "lego", "extract", "complete"].includes(taskType);
+    // Retain legacy REST behavior where a source-mode request supplied only
+    // reference_audio, while keeping text2music reference audio independent.
+    const rawSourceAudio = explicitSourceAudio || (needsSource ? rawReferenceAudio : "");
     const lora = config.loraPath;
     const reqJson = apiToRequestJson(body, {
       synthModel: resolveSynthModelName(body),
@@ -315,6 +475,7 @@ export async function runPipeline(taskId: string): Promise<void> {
         taskId,
         phase: "ace-lm",
       });
+      throwIfCancelled(taskId);
     }
 
     const numbered = await listNumberedRequestJsons(jobDir);
@@ -340,6 +501,16 @@ export async function runPipeline(taskId: string): Promise<void> {
       }
       synthArgs.push("--src-audio", toAbsolutePath(resolvedSrc));
     }
+    if (rawReferenceAudio) {
+      const resolvedRef = resolveReferenceAudioPath(rawReferenceAudio);
+      if (
+        !isPathWithin(resolvedRef, resolve(config.tmpDir)) &&
+        !isPathWithin(resolvedRef, resolve(config.audioStorageDir))
+      ) {
+        throw new Error("Reference audio path must be within the configured storage directories");
+      }
+      synthArgs.push("--ref-audio", toAbsolutePath(resolvedRef));
+    }
     synthArgs.push("--request", ...numbered.map(toAbsolutePath));
 
     if (lora) {
@@ -351,6 +522,7 @@ export async function runPipeline(taskId: string): Promise<void> {
     if (vo) synthArgs.push("--vae-overlap", vo);
 
     await exec(jobDir, aceSynth, synthArgs, { taskId, phase: "ace-synth" });
+    throwIfCancelled(taskId);
 
     const ext = wantWav ? "wav" : "mp3";
     let outs = await listSynthOutputs(jobDir, ext);
@@ -437,6 +609,7 @@ export async function runPipeline(taskId: string): Promise<void> {
     };
     store.setTaskFailed(taskId, msg, JSON.stringify([failItem]));
   } finally {
+    cancelledTasks.delete(taskId);
     store.recordJobDuration(Date.now() - started);
     await removePathIfUnder(jobDir, config.tmpDir);
   }

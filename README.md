@@ -1,6 +1,7 @@
 # ACE-Step API for acestep.cpp
 
-A Bun/TypeScript compatibility server that exposes the ACE-Step 1.5 HTTP API and runs generation through `acestep.cpp`.
+A Bun/TypeScript compatibility server that exposes the ACE-Step 1.5 HTTP and
+narrow Gradio APIs and runs generation through `acestep.cpp`.
 
 The project contains only the API proxy. It does not contain or serve a frontend, and it does not bundle an `acestep.cpp` runtime.
 
@@ -9,7 +10,7 @@ The subprocess boundary targets official `acestep.cpp` commit `fa33775`
 and generation settings are passed through the upstream `AceRequest` JSON.
 Requests are validated before either runtime executable is started.
 
-See [docs/API.md](docs/API.md) for the request and response reference.
+See [docs/API.md](docs/API.md) for the HTTP and Gradio compatibility reference.
 
 ## API workflow
 
@@ -22,9 +23,29 @@ The server also exposes:
 - `GET /health`
 - `GET /v1/models`
 - `POST /v1/init`
+- `POST /v1/cancel`
 - `GET /v1/stats`
 - `POST /format_input`
 - `POST /create_random_sample`
+
+`POST /v1/init` selects the process-wide default DiT and LM for future
+model-less HTTP and Gradio submissions. Selection is validated against
+`GET /v1/models`, and each task snapshots the defaults when it is queued.
+Explicit `model` and `lm_model_path` values on an HTTP generation request take
+precedence for that request.
+
+ACE-Step 1.5 Gradio clients can connect to the same server URL. The façade
+implements Gradio 6.2 metadata, upload, queue/SSE, cancellation, and file
+transport for these named functions only:
+
+- `/generation_wrapper`
+- `/create_sample`
+- `/format_caption`
+- `/format_lyrics`
+- `/load_random_simple_description`
+
+This is not a general-purpose Gradio application server. It does not render the
+Python UI or expose arbitrary Blocks functions.
 
 ## Development
 
@@ -50,6 +71,15 @@ When running a compiled `acestep-api.exe`, the server first looks for `ace-lm.ex
 ```powershell
 bun run test
 bun run build:windows
+```
+
+`bun run test` includes an isolated `@gradio/client` 2.2.0 transport test. With
+a local API already running against real models, exercise all five named
+functions plus subprocess cancellation with:
+
+```powershell
+$env:ACESTEP_TEST_API_URL = "http://127.0.0.1:8001"
+bun run test:gradio-runtime
 ```
 
 The Windows build creates:

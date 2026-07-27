@@ -9,9 +9,12 @@
     "build": "bun build ./src/index.ts --compile --minify --sourcemap=external --outfile ./dist/acestep-api",
     "build:windows": "bun build ./src/index.ts --compile --minify --sourcemap=external --outfile ./dist/acestep-api.exe",
     "build:all": "bun run build && bun run build:windows",
-    "test": "bun test"
+    "test": "bun test && bun run test:gradio-client",
+    "test:gradio-client": "bun run test/gradioClient.integration.ts",
+    "test:gradio-runtime": "bun run test/gradioRuntime.integration.ts"
   },
   "devDependencies": {
+    "@gradio/client": "2.2.0",
     "@types/bun": "latest"
   },
   "engines": {
