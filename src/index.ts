@@ -7,11 +7,17 @@ import { jsonRes } from "./res";
 import { detailRes } from "./detail";
 import * as store from "./store";
 import * as queue from "./queue";
-import { generateTaskId } from "./worker";
+import { generateTaskId, requestNeedsAceLm } from "./worker";
 import { mergeMetadata, normalizeRepaintingBounds, parseParamObj } from "./normalize";
 import { modelInventoryData, initModelResponse } from "./modelCompat";
+import {
+  INTERNAL_LM_ENABLED_FIELD,
+  getActiveModelState,
+  snapshotModelSelection,
+} from "./modelState";
 import { parseFormBoolean } from "./parseBool";
 import { isPathWithin, removePathIfUnder, sweepEmptyDirsInTmp } from "./paths";
+import { handleGradioRequest } from "./gradio";
 
 const AUDIO_PATH_PREFIX = "/";
 
@@ -189,19 +195,22 @@ async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
 
+  const gradioResponse = await handleGradioRequest(req);
+  if (gradioResponse) return gradioResponse;
+
   if (path === "/health" && req.method === "GET") {
     const authErr = requireAuth(req.headers.get("Authorization"), undefined);
     if (authErr) return authErr;
-    const lm = Boolean(config.lmModelPath?.trim());
+    const activeModels = getActiveModelState();
     const probe = await probeAceSynth();
     return jsonRes({
       status: "ok",
       service: "ACE-Step API",
       version: "1.0",
       models_initialized: true,
-      llm_initialized: lm,
-      loaded_model: config.defaultModel,
-      loaded_lm_model: lm ? config.lmModelPath : null,
+      llm_initialized: activeModels.lmEnabled,
+      loaded_model: activeModels.model,
+      loaded_lm_model: activeModels.lmEnabled ? activeModels.lmModel : null,
       binary: probe.ok ? "ok" : "unavailable",
       binary_path: probe.path,
       binary_hint: probe.hint,
@@ -223,7 +232,11 @@ async function handle(req: Request): Promise<Response> {
     }
     const authErr2 = requireAuth(req.headers.get("Authorization"), body.ai_token as string);
     if (authErr2) return authErr2;
-    return jsonRes(initModelResponse(body));
+    try {
+      return jsonRes(initModelResponse(body));
+    } catch (error) {
+      return detailRes(error instanceof Error ? error.message : String(error), 400);
+    }
   }
 
   if (path === "/v1/stats" && req.method === "GET") {
@@ -320,6 +333,14 @@ async function handle(req: Request): Promise<Response> {
         return detailRes("audio_format flac is not supported by acestep.cpp; use mp3 or wav", 415);
       }
 
+      try {
+        body = snapshotModelSelection(body);
+      } catch (error) {
+        return detailRes(error instanceof Error ? error.message : String(error), 400);
+      }
+      if (body[INTERNAL_LM_ENABLED_FIELD] === false && requestNeedsAceLm(body)) {
+        return detailRes("This request requires ace-lm, but the active LM is disabled", 400);
+      }
       const result = queue.enqueue(taskId, body);
       if (!result.ok) {
         return result.error?.includes("full") ? detailRes("Queue full", 429) : detailRes(result.error ?? "Bad request", 400);
@@ -364,6 +385,52 @@ async function handle(req: Request): Promise<Response> {
     const ids = Array.isArray(list) ? (list as string[]) : [];
     const data = ids.map((id) => queryResultRow(id, store.getTask(id)));
     return jsonRes(data);
+  }
+
+  if (path === "/v1/cancel" && req.method === "POST") {
+    const ct = req.headers.get("Content-Type") ?? "";
+    if (!ct.includes("application/json") && !ct.includes("application/x-www-form-urlencoded")) {
+      return detailRes("Unsupported Content-Type", 415);
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await parseBody(req);
+    } catch (e) {
+      if (e instanceof Error && e.message === "invalid_json") {
+        return detailRes("Invalid JSON body", 400);
+      }
+      throw e;
+    }
+    const authErr = requireAuth(req.headers.get("Authorization"), body.ai_token as string);
+    if (authErr) return authErr;
+
+    let ids: string[] = [];
+    const rawList = body.task_id_list;
+    if (Array.isArray(rawList)) {
+      ids = rawList.map(String).filter(Boolean);
+    } else if (typeof rawList === "string" && rawList.trim()) {
+      try {
+        const parsed = JSON.parse(rawList);
+        if (!Array.isArray(parsed)) throw new Error("not_array");
+        ids = parsed.map(String).filter(Boolean);
+      } catch {
+        return detailRes("task_id_list must be a JSON array or array", 400);
+      }
+    } else if (body.task_id != null && String(body.task_id).trim()) {
+      ids = [String(body.task_id)];
+    }
+
+    if (!ids.length && body.cancel_all !== true) {
+      return detailRes("task_id_list, task_id, or cancel_all=true is required", 400);
+    }
+    const results = ids.length
+      ? ids.map((taskId) => ({ task_id: taskId, cancelled: queue.cancel(taskId) }))
+      : queue.cancelActive().map((taskId) => ({ task_id: taskId, cancelled: true }));
+    return jsonRes({
+      cancelled: results.some((result) => result.cancelled),
+      task_ids: results.filter((result) => result.cancelled).map((result) => result.task_id),
+      results,
+    });
   }
 
   if (path === "/format_input" && req.method === "POST") {
@@ -432,6 +499,9 @@ await sweepEmptyDirsInTmp(config.tmpDir);
 const server = Bun.serve({
   hostname: config.host,
   port: config.port,
+  // Gradio queue/data is a long-lived SSE connection. Bun's 10-second
+  // default would disconnect normal model-loading and generation requests.
+  idleTimeout: 255,
   fetch: handle,
 });
 

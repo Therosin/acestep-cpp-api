@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { shouldRunAceLm, apiToRequestJson } from "../src/worker";
+import { shouldRunAceLm, apiToRequestJson, requestNeedsAceLm } from "../src/worker";
 
 describe("shouldRunAceLm", () => {
   const emptyReq = () => apiToRequestJson({ task_type: "text2music", thinking: false });
@@ -39,5 +39,11 @@ describe("shouldRunAceLm", () => {
     const body = { task_type: "lego", thinking: false };
     const req = { ...emptyReq(), audio_codes: "1,2,3" };
     expect(shouldRunAceLm(body, req)).toBe(false);
+  });
+
+  test("detects LM-required submissions before queueing", () => {
+    expect(requestNeedsAceLm({ thinking: true })).toBe(true);
+    expect(requestNeedsAceLm({ thinking: true, audio_code_string: "1,2,3" })).toBe(false);
+    expect(requestNeedsAceLm({ task_type: "cover" })).toBe(false);
   });
 });

@@ -18,6 +18,7 @@ describe("scanModelsDirectory", () => {
 
       const s = scanModelsDirectory(dir);
       expect(s.lm).toBe("acestep-5Hz-lm-4B-Q8_0.gguf");
+      expect(s.lmModels).toEqual(["acestep-5Hz-lm-4B-Q8_0.gguf"]);
       expect(s.embedding).toBe("Qwen3-Embedding-0.6B-Q8_0.gguf");
       expect(s.vae).toBe("vae-BF16.gguf");
       expect(s.ditBase).toBe("acestep-v15-base-Q8_0.gguf");

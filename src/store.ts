@@ -51,23 +51,27 @@ export function getTasks(ids: string[]): Task[] {
   return ids.map((id) => tasks.get(id)).filter((t): t is Task => t != null);
 }
 
-export function setTaskResult(taskId: string, result: string) {
+export function setTaskResult(taskId: string, result: string): boolean {
   const t = tasks.get(taskId);
-  if (t) {
+  if (t?.status === 0) {
     t.status = 1;
     t.result = result;
     t.queue_position = undefined;
+    return true;
   }
+  return false;
 }
 
-export function setTaskFailed(taskId: string, error: string, resultJson?: string) {
+export function setTaskFailed(taskId: string, error: string, resultJson?: string): boolean {
   const t = tasks.get(taskId);
-  if (t) {
+  if (t?.status === 0) {
     t.status = 2;
     t.error = error;
     t.result = resultJson;
     t.queue_position = undefined;
+    return true;
   }
+  return false;
 }
 
 const jobDurationsMs: number[] = [];

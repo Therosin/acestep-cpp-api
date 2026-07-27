@@ -1,5 +1,5 @@
 /** Environment-based API, runtime, model, queue, and storage configuration. */
-import { join, resolve } from "path";
+import { basename, join, resolve } from "path";
 import { scanModelsDirectory, type ModelScanResult } from "./modelScan";
 import {
   resolveModelFile,
@@ -36,21 +36,9 @@ function modelsDirRaw(): string {
   );
 }
 
-let scanCacheKey = "";
-let scanCache: ModelScanResult = { allGgufs: [] };
-
 function getScan(): ModelScanResult {
   const raw = modelsDirRaw();
-  if (!raw) {
-    scanCacheKey = "";
-    scanCache = { allGgufs: [] };
-    return scanCache;
-  }
-  const key = resolve(raw);
-  if (scanCacheKey === key) return scanCache;
-  scanCacheKey = key;
-  scanCache = scanModelsDirectory(key);
-  return scanCache;
+  return raw ? scanModelsDirectory(resolve(raw)) : { allGgufs: [] };
 }
 
 function joinIfDir(basename: string | undefined): string {
@@ -75,6 +63,16 @@ export const config = {
     const e = process.env.ACESTEP_LM_MODEL ?? process.env.ACESTEP_LM_MODEL_PATH ?? "";
     if (e.trim()) return resolveModelFile(e);
     return joinIfDir(getScan().lm);
+  },
+
+  /** Installed LM GGUF basenames advertised by `/v1/models`. */
+  get lmModelsList(): string[] {
+    const explicit = this.lmModelPath?.trim();
+    const scanned = getScan().lmModels ?? [];
+    return [...new Set([
+      ...(explicit ? [basename(explicit)] : []),
+      ...scanned,
+    ])].sort();
   },
 
   /**
@@ -123,6 +121,14 @@ export const config = {
   },
   queueMaxSize: parseInt(process.env.ACESTEP_QUEUE_MAXSIZE ?? "200", 10),
   queueWorkers: parseInt(process.env.ACESTEP_QUEUE_WORKERS ?? process.env.ACESTEP_API_WORKERS ?? "1", 10),
+  gradioMaxUploadBytes: parseInt(
+    process.env.ACESTEP_GRADIO_MAX_UPLOAD_BYTES ?? String(256 * 1024 * 1024),
+    10,
+  ),
+  gradioUploadMaxAgeMs: parseInt(
+    process.env.ACESTEP_GRADIO_UPLOAD_MAX_AGE_MS ?? String(60 * 60 * 1000),
+    10,
+  ),
 
   /**
    * List of available model names shown by GET /v1/models.
@@ -135,7 +141,12 @@ export const config = {
     const mm = this.modelMap;
     const keys = Object.keys(mm).filter((k) => mm[k]?.trim());
     if (keys.length > 0) {
-      const sorted = [...keys].sort();
+      const representedFiles = new Set(
+        Object.values(mm).filter(Boolean).map((path) => basename(path).toLowerCase()),
+      );
+      const additionalFiles = (getScan().ditModels ?? [])
+        .filter((name) => !representedFiles.has(name.toLowerCase()));
+      const sorted = [...new Set([...keys, ...additionalFiles])].sort();
       return allowed ? sorted.filter((k) => allowed.has(k)) : sorted;
     }
 
@@ -157,7 +168,6 @@ export const config = {
    * Only populated when `ACESTEP_MODEL_MAP` is not set.
    */
   get scannedModelMap(): Record<string, string> {
-    if (Object.keys(getModelMapRaw()).length > 0) return {};
     const dir = this.modelsDir;
     if (!dir) return {};
     const files = getScan().ditModels ?? [];
