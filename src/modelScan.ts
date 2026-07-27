@@ -11,8 +11,10 @@ export type ModelScanResult = {
   embedding?: string;
   vae?: string;
   ditBase?: string;
+  ditSft?: string;
   ditTurbo?: string;
   ditTurboShift3?: string;
+  ditModels?: string[];
   allGgufs: string[];
 };
 
@@ -38,6 +40,10 @@ function pickDitBase(files: string[]): string | undefined {
   return files.find((f) => /v15-base|v15_base/i.test(f));
 }
 
+function pickDitSft(files: string[]): string | undefined {
+  return files.find((f) => /v15.*sft/i.test(f) && !/turbo/i.test(f));
+}
+
 function pickDitTurboShift3(files: string[]): string | undefined {
   return files.find((f) => /v15-turbo/i.test(f) && /shift/i.test(f));
 }
@@ -54,20 +60,26 @@ export function scanModelsDirectory(absDir: string): ModelScanResult {
   if (!existsSync(dir)) {
     return { allGgufs: [] };
   }
-  const files = readdirSync(dir).filter((name) => name.endsWith(".gguf"));
+  const files = readdirSync(dir)
+    .filter((name) => name.toLowerCase().endsWith(".gguf"))
+    .sort();
   if (!files.length) {
     return { allGgufs: [] };
   }
   const shift3 = pickDitTurboShift3(files);
   const turbo = pickDitTurbo(files);
   const base = pickDitBase(files);
+  const sft = pickDitSft(files);
+  const ditModels = files.filter((f) => /acestep-v15/i.test(f));
   return {
     allGgufs: files,
     lm: pickLm(files),
     embedding: pickEmbedding(files),
     vae: pickVae(files),
     ditBase: base,
+    ditSft: sft,
     ditTurbo: turbo,
     ditTurboShift3: shift3,
+    ditModels,
   };
 }

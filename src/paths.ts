@@ -1,10 +1,10 @@
-import { existsSync, readdirSync } from "fs";
+import { existsSync } from "fs";
 import { rm, readdir } from "fs/promises";
 import { dirname, join, resolve, isAbsolute, sep } from "path";
 
 /**
- * Root used to resolve `acestep-runtime/` and default paths.
- * - Packaged `acestep-api`: directory containing the executable (sibling `acestep-runtime/`).
+ * Root used to resolve runtime and data paths.
+ * - Packaged `acestep-api`: directory containing the executable.
  * - Dev: project root (parent of `src/`).
  */
 export function getResourceRoot(): string {
@@ -31,19 +31,13 @@ export function toAbsolutePath(pathOrEmpty: string): string {
   return resolve(getResourceRoot(), p);
 }
 
-/** Default bundled acestep.cpp binaries (from `scripts/bundle-acestep.ts`). */
-export function defaultBundledBinDir(root: string): string {
-  return join(root, "acestep-runtime", "bin");
-}
-
 export function resolveAcestepBinDir(): string {
   const explicit = process.env.ACESTEP_BIN_DIR?.trim();
   if (explicit) return resolve(explicit);
   const root = getResourceRoot();
-  const bundled = defaultBundledBinDir(root);
-  const lm = join(bundled, process.platform === "win32" ? "ace-lm.exe" : "ace-lm");
+  const lm = join(root, process.platform === "win32" ? "ace-lm.exe" : "ace-lm");
   if (existsSync(lm)) {
-    return bundled;
+    return root;
   }
   return resolve(root, "acestep-bin");
 }
@@ -115,7 +109,7 @@ export async function removePathIfUnder(path: string, parent: string): Promise<v
  * Safe to run at startup; does not recurse into non-empty dirs.
  */
 export async function sweepEmptyDirsInTmp(tmpRoot: string): Promise<void> {
-  let entries: Awaited<ReturnType<typeof readdir>>;
+  let entries: Array<{ isDirectory(): boolean; name: string }>;
   try {
     entries = await readdir(tmpRoot, { withFileTypes: true });
   } catch {
@@ -132,20 +126,5 @@ export async function sweepEmptyDirsInTmp(tmpRoot: string): Promise<void> {
     } catch {
       // ignore
     }
-  }
-}
-
-/**
- * Returns basenames of `.gguf` files found in `dir`, sorted alphabetically.
- * Returns `[]` if `dir` is empty, does not exist, or cannot be read.
- */
-export function listGgufFiles(dir: string): string[] {
-  if (!dir) return [];
-  try {
-    return readdirSync(dir)
-      .filter((f) => f.toLowerCase().endsWith(".gguf"))
-      .sort();
-  } catch {
-    return [];
   }
 }

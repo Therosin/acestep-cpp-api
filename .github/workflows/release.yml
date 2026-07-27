@@ -37,14 +37,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: false
-
-      - name: Submodule ACE-Step-DAW only (non-recursive)
-        shell: bash
-        run: |
-          git submodule sync -- ACE-Step-DAW
-          git submodule update --init --depth 1 -- ACE-Step-DAW
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -54,18 +46,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Bundle acestep.cpp runtime (v0.0.3)
-        run: bun run bundle:acestep
-
       - name: Create dist directory
         shell: bash
         run: mkdir -p dist
 
       - name: Compile standalone binary
         run: bun build ./src/index.ts --compile --minify --sourcemap=external --outfile ${{ matrix.outfile }}
-
-      - name: Sync acestep-runtime next to binary
-        run: bun run sync:runtime
 
       - name: Verify binary exists
         shell: bash
@@ -80,7 +66,6 @@ jobs:
         run: |
           NAME="acestep-api-${VERSION}-${{ matrix.label }}"
           mkdir -p "pack/${NAME}"
-          if [ -d dist/acestep-runtime ]; then cp -R dist/acestep-runtime "pack/${NAME}/"; fi
           cp "${{ matrix.binary }}" "pack/${NAME}/"
           (cd pack && tar -czvf "../${NAME}.tar.gz" "${NAME}")
           echo "asset=${NAME}.tar.gz" >> "$GITHUB_OUTPUT"
@@ -96,7 +81,6 @@ jobs:
           $label = '${{ matrix.label }}'
           $name = "acestep-api-$env:VERSION-$label"
           New-Item -ItemType Directory -Force -Path "pack/$name" | Out-Null
-          if (Test-Path dist/acestep-runtime) { Copy-Item -Recurse dist/acestep-runtime "pack/$name/" }
           Copy-Item "${{ matrix.binary }}" "pack/$name/"
           Compress-Archive -Path "pack/$name" -DestinationPath "$name.zip" -Force
           Add-Content -Path $env:GITHUB_OUTPUT -Value "asset=$name.zip"

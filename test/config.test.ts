@@ -8,8 +8,6 @@ describe("config modelsList / defaultModel", () => {
     "ACESTEP_MODELS",
     "ACESTEP_DEFAULT_MODEL",
     "ACESTEP_MODEL_MAP",
-    "ACESTEP_DIT_MODEL",
-    "ACESTEP_CONFIG_PATH",
     "ACESTEP_MODELS_DIR",
     "ACESTEP_MODEL_PATH",
     "MODELS_DIR",
@@ -60,35 +58,34 @@ describe("config modelsList / defaultModel", () => {
     delete process.env.ACESTEP_MODEL_MAP;
   });
 
-  test("scans ACESTEP_MODELS_DIR for .gguf files when no MODEL_MAP", async () => {
+  test("scans ACESTEP_MODELS_DIR for DiT models when no MODEL_MAP", async () => {
     const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "model-a.gguf"), "");
-    writeFileSync(join(dir, "model-b.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-turbo-Q8_0.gguf"), "");
+    writeFileSync(join(dir, "acestep-5Hz-lm-4B-Q8_0.gguf"), "");
     writeFileSync(join(dir, "ignored.txt"), "");
     try {
       delete process.env.ACESTEP_MODEL_MAP;
       delete process.env.ACESTEP_MODELS;
       process.env.ACESTEP_MODELS_DIR = dir;
       const { config } = await import("../src/config");
-      expect(config.modelsList).toEqual(["model-a.gguf", "model-b.gguf"]);
+      expect(config.modelsList).toEqual(["acestep-v15-turbo"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("ACESTEP_MODELS filters scanned .gguf files", async () => {
+  test("ACESTEP_MODELS filters discovered logical DiT names", async () => {
     const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "model-a.gguf"), "");
-    writeFileSync(join(dir, "model-b.gguf"), "");
-    writeFileSync(join(dir, "model-c.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-base-Q8_0.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-turbo-Q8_0.gguf"), "");
     try {
       delete process.env.ACESTEP_MODEL_MAP;
       process.env.ACESTEP_MODELS_DIR = dir;
-      process.env.ACESTEP_MODELS = "model-a.gguf,model-c.gguf";
+      process.env.ACESTEP_MODELS = "acestep-v15-turbo";
       const { config } = await import("../src/config");
-      expect(config.modelsList).toEqual(["model-a.gguf", "model-c.gguf"]);
+      expect(config.modelsList).toEqual(["acestep-v15-turbo"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -97,14 +94,14 @@ describe("config modelsList / defaultModel", () => {
   test("scannedModelMap maps filenames to resolved paths", async () => {
     const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "dit.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-xl-sft-Q6_K.gguf"), "");
     try {
       delete process.env.ACESTEP_MODEL_MAP;
       process.env.ACESTEP_MODELS_DIR = dir;
       const { config } = await import("../src/config");
       const m = config.scannedModelMap;
-      expect(Object.keys(m)).toEqual(["dit.gguf"]);
-      expect(m["dit.gguf"]).toContain("dit.gguf");
+      expect(Object.keys(m)).toEqual(["acestep-v15-xl-sft-Q6_K.gguf"]);
+      expect(m["acestep-v15-xl-sft-Q6_K.gguf"]).toContain("acestep-v15-xl-sft-Q6_K.gguf");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -142,17 +139,32 @@ describe("config modelsList / defaultModel", () => {
     delete process.env.ACESTEP_MODEL_MAP;
   });
 
-  test("first scanned .gguf file becomes defaultModel when no map and no explicit default", async () => {
+  test("preferred scanned DiT becomes defaultModel when no map and no explicit default", async () => {
     const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "alpha.gguf"), "");
-    writeFileSync(join(dir, "beta.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-turbo-Q8_0.gguf"), "");
     try {
       delete process.env.ACESTEP_DEFAULT_MODEL;
       delete process.env.ACESTEP_MODEL_MAP;
       process.env.ACESTEP_MODELS_DIR = dir;
       const { config } = await import("../src/config");
-      expect(config.defaultModel).toBe("alpha.gguf");
+      expect(config.defaultModel).toBe("acestep-v15-turbo");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("uses SFT as the default and base-capable task model when no base GGUF exists", async () => {
+    const dir = join(tmpdir(), `acestep-test-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "acestep-v15-xl-sft-Q6_K.gguf"), "");
+    writeFileSync(join(dir, "acestep-v15-turbo-Q8_0.gguf"), "");
+    try {
+      process.env.ACESTEP_MODELS_DIR = dir;
+      const { config } = await import("../src/config");
+      expect(config.modelsList).toEqual(["acestep-v15-sft", "acestep-v15-turbo"]);
+      expect(config.defaultModel).toBe("acestep-v15-sft");
+      expect(config.legoDitPath).toContain("acestep-v15-xl-sft-Q6_K.gguf");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

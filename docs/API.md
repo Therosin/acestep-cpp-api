@@ -1,4 +1,9 @@
-# ACE-Step API Documentation
+---
+title: ACE-Step API Reference
+description: HTTP endpoints, request fields, responses, and configuration for the acestep.cpp compatibility proxy.
+---
+
+# ACE-Step API Reference
 
 This service emulates the [ACE-Step 1.5 HTTP API](https://github.com/ace-step/ACE-Step-1.5/blob/main/docs/en/API.md) backed by **[acestep.cpp](https://github.com/audiohacking/acestep.cpp)** (`ace-lm` + `ace-synth`).
 
@@ -100,11 +105,9 @@ Both **snake_case** and **camelCase** aliases are accepted. Metadata can also be
 | `vocal_language` | string | `"en"` | Lyrics language (`en`, `zh`, `ja`, …) |
 | `audio_format` | string | `"mp3"` | Output format: `mp3` or `wav` |
 
-> **`task_type` `lego` / `repaint` / `cover` (with source or reference audio):** If you omit **`audio_code_string`**, the server **always runs `ace-lm`** before `ace-synth` so the numbered `request*.json` files include **`audio_codes`** (same two-phase flow as acestep.cpp’s `examples/lego.sh`). **`thinking` does not need to be `true`** for that — the DAW may keep `thinking=false`.
+> **`task_type` `lego` / `repaint` / `cover` (with source or reference audio):** If you omit **`audio_code_string`**, the server runs `ace-lm` before `ace-synth` so the numbered request JSON includes audio codes. `thinking` does not need to be `true` for these source-audio modes.
 
-> **`task_type` `lego` — diffusion defaults:** The DAW usually sends **`inference_steps` / `guidance_scale` / `shift`** from **global project defaults** (often tuned for **turbo** DiT: e.g. 8 / 7.0 / 3.0). That does **not** match acestep.cpp’s **lego + base DiT** profile (`examples/lego.json`: **50 / 1.0 / 1.0**). This server **rewrites** those three fields for `lego` unless you opt out with **`lego_client_diffusion: true`** on the request or **`ACESTEP_LEGO_CLIENT_DIFFUSION=1`** in the environment.
-
-> **Repainting glitches:** If, after clamping to the uploaded WAV, the active window **`repainting_end - repainting_start`** is **&lt; 0.5s**, the mask is treated as bogus (common when coordinates don’t match the file) and is cleared to **`(-1, -1)`**; **`duration`** is restored from the WAV length or **`audio_duration`**.
+> **`task_type: "lego"` defaults:** When diffusion parameters are omitted, the request uses the acestep.cpp lego profile: `inference_steps: 50`, `guidance_scale: 1.0`, and `shift: 1.0`. Explicit request values are preserved.
 
 #### Sample / Description Mode
 
@@ -567,7 +570,7 @@ Runs `ace-synth` without arguments (which prints its usage and exits non-zero) t
     "service": "ACE-Step API",
     "version": "1.0",
     "binary": "ok",
-    "binary_path": "/path/to/acestep-runtime/bin/ace-synth",
+    "binary_path": "/path/to/acestep.cpp/ace-synth",
     "binary_hint": "Usage: ace-synth --request <json...> ..."
   },
   "code": 200,
@@ -596,21 +599,18 @@ Only **paths** and server-level settings are configured via environment variable
 
 | Variable | Description |
 |----------|-------------|
-| `ACESTEP_BIN_DIR` | Directory containing `ace-lm` / `ace-synth` (overrides bundled runtime) |
-| `ACESTEP_APP_ROOT` | Root directory for resolving `acestep-runtime/` |
+| `ACESTEP_BIN_DIR` | Directory containing `ace-lm` / `ace-synth`; overrides sibling executable discovery |
+| `ACESTEP_APP_ROOT` | Root directory for relative storage, model, and development runtime paths |
 | `ACESTEP_MODELS_DIR` / `ACESTEP_MODEL_PATH` / `MODELS_DIR` | Base directory for bare GGUF filenames |
-| `ACESTEP_LM_MODEL` / `ACESTEP_LM_MODEL_PATH` | Default 5Hz LM GGUF path or filename |
-| `ACESTEP_EMBEDDING_MODEL` | Embedding model GGUF |
-| `ACESTEP_DIT_MODEL` / `ACESTEP_CONFIG_PATH` | Default DiT model GGUF |
-| `ACESTEP_VAE_MODEL` | VAE model GGUF |
-| `ACESTEP_LORA` / `ACESTEP_LORA_SCALE` | LoRA path / scale for ace-synth |
+| `ACESTEP_LM_MODEL` / `ACESTEP_LM_MODEL_PATH` | Optional default LM registry filename |
+| `ACESTEP_LORA` / `ACESTEP_LORA_SCALE` | Optional adapter file/directory and scale |
 
 ### Multi-Model Support
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `ACESTEP_MODEL_MAP` | `{}` | JSON map of `{"name": "file.gguf", …}` — explicit name→path mapping. Drives both `/v1/models` and per-request `model` validation. Takes precedence over directory scan. |
-| `ACESTEP_DEFAULT_MODEL` | first map key / first scanned file / `"acestep-v15-turbo"` | Name used when no `model` is specified per-request |
+| `ACESTEP_DEFAULT_MODEL` | preferred base/SFT/turbo model | Name used when no `model` is specified per-request |
 | `ACESTEP_MODELS` | *(all discovered)* | Comma-separated **filter/gate** applied to the discovered list (map keys or scanned filenames). Only names in this list are returned by `/v1/models`. |
 
 > **Recommended minimal setup** (no `ACESTEP_MODEL_MAP` needed):

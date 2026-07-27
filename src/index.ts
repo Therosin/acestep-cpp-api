@@ -9,12 +9,9 @@ import * as store from "./store";
 import * as queue from "./queue";
 import { generateTaskId } from "./worker";
 import { mergeMetadata, normalizeRepaintingBounds, parseParamObj } from "./normalize";
-import { normalizeDawBody } from "./dawNormalize";
-import { modelInventoryData, initModelResponse } from "./dawCompat";
-import { tryServeDawStatic, dawDistRoot } from "./dawStatic";
+import { modelInventoryData, initModelResponse } from "./modelCompat";
 import { parseFormBoolean } from "./parseBool";
 import { isPathWithin, removePathIfUnder, sweepEmptyDirsInTmp } from "./paths";
-import { repaintSnapshot } from "./repaintLog";
 
 const AUDIO_PATH_PREFIX = "/";
 
@@ -27,7 +24,10 @@ async function probeAceSynth(): Promise<{ ok: boolean; path: string; hint: strin
   }
   try {
     const proc = Bun.spawn([bin], { stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr] = await Promise.all([proc.stdout.text(), proc.stderr.text()]);
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
     await proc.exited;
     // ace-synth prints usage and exits non-zero when run with no arguments — that is expected.
     const out = (stdout + stderr).trim();
@@ -185,16 +185,9 @@ function queryResultRow(taskId: string, t: store.Task | undefined) {
   return row;
 }
 
-/** Same-origin DAW uses `fetch('/api/...')`; strip prefix so one server can serve UI + API. */
-function stripApiPathPrefix(pathname: string): string {
-  if (pathname === "/api") return "/";
-  if (pathname.startsWith("/api/")) return pathname.slice(4) || "/";
-  return pathname;
-}
-
 async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url);
-  const path = stripApiPathPrefix(url.pathname);
+  const path = url.pathname;
 
   if (path === "/health" && req.method === "GET") {
     const authErr = requireAuth(req.headers.get("Authorization"), undefined);
@@ -216,12 +209,6 @@ async function handle(req: Request): Promise<Response> {
   }
 
   if (path === "/v1/models" && req.method === "GET") {
-    const authErr = requireAuth(req.headers.get("Authorization"), undefined);
-    if (authErr) return authErr;
-    return jsonRes(modelInventoryData());
-  }
-
-  if (path === "/v1/model_inventory" && req.method === "GET") {
     const authErr = requireAuth(req.headers.get("Authorization"), undefined);
     if (authErr) return authErr;
     return jsonRes(modelInventoryData());
@@ -303,15 +290,7 @@ async function handle(req: Request): Promise<Response> {
         throw e;
       }
 
-      const incomingRepaint = repaintSnapshot(body);
-      body = normalizeRepaintingBounds(normalizeDawBody(mergeMetadata(body)));
-      const afterNormRepaint = repaintSnapshot(body);
-      const ttAfterNorm = getTaskType(body);
-      if (ttAfterNorm === "repaint" || ttAfterNorm === "lego") {
-        console.log(
-          `[acestep-api] release_task ${taskId} task_type=${ttAfterNorm} repainting_trace incoming=${JSON.stringify(incomingRepaint)} after_normalize=${JSON.stringify(afterNormRepaint)}`
-        );
-      }
+      body = normalizeRepaintingBounds(mergeMetadata(body));
       const authErr2 = requireAuth(req.headers.get("Authorization"), body.ai_token as string);
       if (authErr2) return authErr2;
 
@@ -444,11 +423,6 @@ async function handle(req: Request): Promise<Response> {
     return jsonRes(data);
   }
 
-  if (req.method === "GET") {
-    const staticRes = await tryServeDawStatic(path);
-    if (staticRes) return staticRes;
-  }
-
   return detailRes("Not Found", 404);
 }
 
@@ -465,11 +439,7 @@ console.log(`acestep-cpp-api listening on http://${server.hostname}:${server.por
 console.log(`  acestep binaries: ${config.acestepBinDir}`);
 for (const line of describeModelAutoconfig()) console.log(line);
 if (config.modelsDir) {
-  console.log(`  Effective LM path:        ${config.lmModelPath || "(none)"}`);
-  console.log(`  Effective embedding path: ${config.embeddingModelPath || "(none)"}`);
-  console.log(`  Effective DiT (default):  ${config.ditModelPath || "(none)"}`);
-  console.log(`  Effective VAE path:       ${config.vaeModelPath || "(none)"}`);
-  console.log(`  Lego DiT (base):          ${config.legoDitPath || "(none)"}`);
+  console.log(`  Selected LM:              ${config.lmModelPath || "(registry default)"}`);
+  console.log(`  Base/SFT task model:      ${config.legoDitPath || "(none)"}`);
   console.log(`  Logical models:           ${config.modelsList.join(", ")}`);
 }
-console.log(`  ACE-Step-DAW static (if built): ${dawDistRoot()}`);

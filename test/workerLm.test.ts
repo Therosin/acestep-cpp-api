@@ -27,11 +27,11 @@ describe("shouldRunAceLm", () => {
     expect(shouldRunAceLm(body, req)).toBe(true);
   });
 
-  test("repaint and cover same as lego when codes empty", () => {
+  test("repaint and cover skip LM under current upstream task rules", () => {
     for (const task_type of ["repaint", "cover"] as const) {
       const body = { task_type, thinking: false, prompt: "x" };
       const req = apiToRequestJson(body);
-      expect(shouldRunAceLm(body, req)).toBe(true);
+      expect(shouldRunAceLm(body, req)).toBe(false);
     }
   });
 

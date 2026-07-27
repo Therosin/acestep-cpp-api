@@ -12,6 +12,7 @@ describe("scanModelsDirectory", () => {
       writeFileSync(join(dir, "Qwen3-Embedding-0.6B-Q8_0.gguf"), "");
       writeFileSync(join(dir, "vae-BF16.gguf"), "");
       writeFileSync(join(dir, "acestep-v15-base-Q8_0.gguf"), "");
+      writeFileSync(join(dir, "acestep-v15-xl-sft-Q6_K.gguf"), "");
       writeFileSync(join(dir, "acestep-v15-turbo-Q8_0.gguf"), "");
       writeFileSync(join(dir, "acestep-v15-turbo-shift3-Q8_0.gguf"), "");
 
@@ -20,8 +21,15 @@ describe("scanModelsDirectory", () => {
       expect(s.embedding).toBe("Qwen3-Embedding-0.6B-Q8_0.gguf");
       expect(s.vae).toBe("vae-BF16.gguf");
       expect(s.ditBase).toBe("acestep-v15-base-Q8_0.gguf");
+      expect(s.ditSft).toBe("acestep-v15-xl-sft-Q6_K.gguf");
       expect(s.ditTurbo).toBe("acestep-v15-turbo-Q8_0.gguf");
       expect(s.ditTurboShift3).toBe("acestep-v15-turbo-shift3-Q8_0.gguf");
+      expect(s.ditModels).toEqual([
+        "acestep-v15-base-Q8_0.gguf",
+        "acestep-v15-turbo-Q8_0.gguf",
+        "acestep-v15-turbo-shift3-Q8_0.gguf",
+        "acestep-v15-xl-sft-Q6_K.gguf",
+      ]);
     } finally {
       rmSync(dir, { recursive: true });
     }

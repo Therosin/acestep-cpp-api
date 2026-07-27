@@ -30,18 +30,8 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      # Do NOT use actions/checkout submodules: true|recursive — it always passes
-      # --recursive and breaks on ACE-Step-DAW's optional nested paths (no url in .gitmodules).
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          submodules: false
-
-      - name: Submodule ACE-Step-DAW only (non-recursive)
-        shell: bash
-        run: |
-          git submodule sync -- ACE-Step-DAW
-          git submodule update --init --depth 1 -- ACE-Step-DAW
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -52,11 +42,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Unit tests
-        # Only ./test — do not run ACE-Step-DAW's Vitest suite (submodule).
         run: bun run test
-
-      - name: Bundle acestep.cpp runtime (v0.0.3)
-        run: bun run bundle:acestep
 
       - name: Create dist directory
         shell: bash
@@ -64,9 +50,6 @@ jobs:
 
       - name: Compile standalone binary
         run: bun build ./src/index.ts --compile --minify --sourcemap=external --outfile ${{ matrix.outfile }}
-
-      - name: Sync acestep-runtime next to binary
-        run: bun run sync:runtime
 
       - name: Verify binary exists
         shell: bash

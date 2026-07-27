@@ -1,33 +1,48 @@
 import { randomUUID } from "crypto";
 import { mkdir, writeFile, rename, readdir, readFile } from "fs/promises";
-import { join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
 import { config } from "./config";
 import * as store from "./store";
 import { mergeMetadata } from "./normalize";
 import { parseFormBoolean } from "./parseBool";
 import { resolveModelFile, resolveReferenceAudioPath, toAbsolutePath, isPathWithin, removePathIfUnder } from "./paths";
 import {
-  applySegmentTargetDuration,
-  clampRepaintingToSourceAudio,
-  collapseDegenerateRepaintWindow,
-} from "./repaintClamp";
+  type AceRequest,
+  type AceRequestModelSelection,
+  type AceStep15Request,
+  validateAceRequest,
+} from "./aceRequest";
+
+function wantsAceLm(body: Record<string, unknown>, audioCodes: string): boolean {
+  if (audioCodes.trim()) return false;
+  if (
+    parseFormBoolean(body.thinking, false) ||
+    parseFormBoolean(body.use_format ?? body.useFormat ?? body.format, false) ||
+    parseFormBoolean(body.sample_mode ?? body.sampleMode, false)
+  ) {
+    return true;
+  }
+  const taskType = String(body.task_type ?? body.taskType ?? "text2music").toLowerCase();
+  return taskType === "lego" || taskType === "complete";
+}
 
 /** API body (snake_case / camelCase) -> acestep.cpp request JSON. */
-export function apiToRequestJson(body: Record<string, unknown>): Record<string, unknown> {
+export function apiToRequestJson(
+  body: AceStep15Request,
+  selection: AceRequestModelSelection = {},
+): AceRequest {
   const str = (v: unknown) => (v == null ? "" : String(v));
   const trim = (v: unknown) => str(v).trim();
   const num = (v: unknown, def: number) => (v == null || v === "" ? def : Number(v));
-  /** FormData / JSON often sends `prompt: ""`; `??` would ignore a populated `caption` (DAW builds caption from global_caption + prompt). */
+  /** FormData / JSON may send `prompt: ""`; prefer a populated caption alias. */
   const prompt = trim(body.prompt) || trim(body.caption);
   const lyrics = str(body.lyrics ?? "");
   const taskType = str(body.task_type ?? body.taskType ?? "text2music").toLowerCase();
-  /** examples/lego.json baseline */
+  /** Official base-model defaults for lego; other models auto-resolve zero values. */
   const legoJsonDefaults = taskType === "lego";
-  const defaultInference = legoJsonDefaults ? 50 : 8;
-  const defaultGuidance = legoJsonDefaults ? 1.0 : 7.0;
-  const defaultShift = legoJsonDefaults ? 1.0 : 3.0;
-  /** API default `thinking` is false (ACE-Step 1.5 API.md). */
-  const thinking = parseFormBoolean(body.thinking, false);
+  const defaultInference = legoJsonDefaults ? 50 : 0;
+  const defaultGuidance = legoJsonDefaults ? 1.0 : 0;
+  const defaultShift = legoJsonDefaults ? 1.0 : 0;
   const sampleMode = parseFormBoolean(body.sample_mode ?? body.sampleMode, false);
   const batchSize = Math.min(8, Math.max(1, num(body.batch_size ?? body.batchSize, 2)));
   const seed = num(body.seed, -1);
@@ -39,6 +54,11 @@ export function apiToRequestJson(body: Record<string, unknown>): Record<string, 
   const ac = body.audio_code_string ?? body.audioCodeString;
   if (Array.isArray(ac)) audioCodes = ac.map(String).join(",");
   else if (ac != null && ac !== "") audioCodes = str(ac);
+  const runLm = wantsAceLm(body, audioCodes);
+  const audioFormat = str(body.audio_format ?? body.audioFormat ?? "mp3").toLowerCase();
+  const outputFormat = audioFormat === "wav" ? "wav16" : audioFormat;
+  const useFormat = parseFormBoolean(body.use_format ?? body.useFormat ?? body.format, false);
+  const lmMode = useFormat ? "format" : sampleMode ? "inspire" : "generate";
 
   const req: Record<string, unknown> = {
     caption: prompt,
@@ -49,34 +69,46 @@ export function apiToRequestJson(body: Record<string, unknown>): Record<string, 
     timesignature: str(body.time_signature ?? body.timesignature ?? body.timeSignature ?? ""),
     vocal_language: str(body.vocal_language ?? body.vocalLanguage ?? "en"),
     seed: useRandomSeed ? -1 : seed,
-    batch_size: batchSize,
+    lm_batch_size: runLm ? batchSize : 1,
+    synth_batch_size: runLm ? 1 : batchSize,
     lm_temperature: num(body.lm_temperature ?? body.lmTemperature, 0.85),
-    lm_cfg_scale: num(body.lm_cfg_scale ?? body.lmCfgScale, 2.5),
+    lm_cfg_scale: num(body.lm_cfg_scale ?? body.lmCfgScale, 2.0),
     lm_top_p: num(body.lm_top_p ?? body.lmTopP, 0.9),
     lm_top_k: num(body.lm_top_k ?? body.lmTopK, 0) || 0,
-    lm_negative_prompt: str(body.lm_negative_prompt ?? body.lmNegativePrompt ?? "NO USER INPUT"),
-    use_cot_caption: body.use_cot_caption !== false && body.useCotCaption !== false,
-    use_cot_language: body.use_cot_language !== false && body.useCotLanguage !== false,
-    constrained_decoding: body.constrained_decoding !== false && body.constrainedDecoding !== false && body.constrained !== false,
+    lm_negative_prompt: str(body.lm_negative_prompt ?? body.lmNegativePrompt ?? ""),
+    use_cot_caption: parseFormBoolean(body.use_cot_caption ?? body.useCotCaption, true),
     audio_codes: audioCodes,
     inference_steps: num(body.inference_steps ?? body.inferenceSteps, defaultInference),
     guidance_scale: num(body.guidance_scale ?? body.guidanceScale, defaultGuidance),
     shift: num(body.shift, defaultShift),
-    audio_cover_strength: num(body.audio_cover_strength ?? body.audioCoverStrength, 0.5),
-    repainting_start: num(body.repainting_start ?? body.repaintingStart, -1),
+    dcw_scaler: num(body.dcw_scaler ?? body.dcwScaler, 0),
+    dcw_high_scaler: num(body.dcw_high_scaler ?? body.dcwHighScaler, 0),
+    dcw_mode: str(body.dcw_mode ?? body.dcwMode ?? "low"),
+    audio_cover_strength: num(body.audio_cover_strength ?? body.audioCoverStrength, 1.0),
+    cover_noise_strength: num(body.cover_noise_strength ?? body.coverNoiseStrength, 0),
+    repainting_start: num(body.repainting_start ?? body.repaintingStart, 0),
     repainting_end:
       body.repainting_end != null
         ? num(body.repainting_end, -1)
         : body.repaintingEnd != null
           ? num(body.repaintingEnd, -1)
           : -1,
-    lego: str(body.lego ?? body.track_name ?? body.trackName ?? ""),
+    latent_shift: num(body.latent_shift ?? body.latentShift, 0),
+    latent_rescale: num(body.latent_rescale ?? body.latentRescale, 1),
+    task_type: taskType,
+    track: str(body.track ?? body.lego ?? body.track_name ?? body.trackName ?? ""),
+    solver: str(body.solver ?? body.infer_method ?? body.inferMethod ?? "euler"),
+    stork_substeps: num(body.stork_substeps ?? body.storkSubsteps, 10),
+    lm_mode: lmMode,
+    output_format: outputFormat,
+    peak_clip: num(body.peak_clip ?? body.peakClip, 10),
+    mp3_bitrate: num(body.mp3_bitrate ?? body.mp3Bitrate, config.mp3Bitrate),
+    synth_model: selection.synthModel ?? "",
+    lm_model: selection.lmModel ?? "",
+    adapter: selection.adapter ?? "",
+    adapter_scale: selection.adapterScale ?? 1,
+    vae: selection.vae ?? "",
   };
-
-  const instr = body.instruction;
-  if (typeof instr === "string" && instr.trim()) {
-    req.instruction = instr.trim();
-  }
 
   const desc = body.sample_query ?? body.sampleQuery ?? body.description ?? body.desc;
   if (desc) req.caption = str(desc);
@@ -86,57 +118,23 @@ export function apiToRequestJson(body: Record<string, unknown>): Record<string, 
   }
 
   const timesteps = body.timesteps;
-  if (typeof timesteps === "string" && timesteps.trim()) req.timesteps = timesteps.trim();
-
-  const inferMethod = body.infer_method ?? body.inferMethod;
-  if (typeof inferMethod === "string" && inferMethod) req.infer_method = inferMethod;
-
-  const lmRep = body.lm_repetition_penalty ?? body.lmRepetitionPenalty;
-  if (lmRep != null && lmRep !== "") req.lm_repetition_penalty = num(lmRep, 1.0);
-
-  if (typeof body.use_adg === "boolean") req.use_adg = body.use_adg;
-  const cfgStart = body.cfg_interval_start ?? body.cfgIntervalStart;
-  const cfgEnd = body.cfg_interval_end ?? body.cfgIntervalEnd;
-  if (cfgStart != null) req.cfg_interval_start = num(cfgStart, 0);
-  if (cfgEnd != null) req.cfg_interval_end = num(cfgEnd, 1);
-
-  if (!thinking) {
-    req.audio_codes = "";
+  const customTimesteps = body.custom_timesteps ?? body.customTimesteps ?? timesteps;
+  if (typeof customTimesteps === "string" && customTimesteps.trim()) {
+    req.custom_timesteps = customTimesteps.trim();
   }
 
-  /**
-   * ACE-Step-DAW sends `inference_steps` / `guidance_scale` / `shift` from **project defaults** (usually
-   * turbo: ~8 steps, 7.0, 3.0). acestep.cpp **lego** matches `examples/lego.json`: base DiT with **50 / 1.0 / 1.0**.
-   * Feeding turbo defaults into the lego pipeline breaks generation.
-   */
-  const legoClientDiffusion =
-    parseFormBoolean(body.lego_client_diffusion ?? body.legoClientDiffusion, false) ||
-    String(process.env.ACESTEP_LEGO_CLIENT_DIFFUSION ?? "").trim() === "1";
-  if (legoJsonDefaults && !legoClientDiffusion) {
-    req.inference_steps = 50;
-    req.guidance_scale = 1.0;
-    req.shift = 1.0;
-  }
-
-  return req;
+  return validateAceRequest(req);
 }
 
-/** Whether to run ace-lm (5Hz LM): skip when user supplied audio_codes or when no LM path. */
+/** Whether to run ace-lm before synthesis under the official task-mode rules. */
 export function shouldRunAceLm(body: Record<string, unknown>, reqJson: Record<string, unknown>): boolean {
-  const codes = String(reqJson.audio_codes ?? "").trim();
-  if (codes.length > 0) return false;
-  const thinking = parseFormBoolean(body.thinking, false);
-  const useFormat = parseFormBoolean(body.use_format ?? body.useFormat ?? body.format, false);
-  const sampleMode = parseFormBoolean(body.sample_mode ?? body.sampleMode, false);
-  if (thinking || useFormat || sampleMode) return true;
+  return wantsAceLm(body, String(reqJson.audio_codes ?? ""));
+}
 
-  /**
-   * Lego / repaint / cover with `--src-audio` follow acestep.cpp’s two-step flow (see upstream `examples/lego.sh`):
-   * ace-lm writes numbered `request*.json` **with** `audio_codes`, then ace-synth consumes them + source WAV.
-   * The DAW often sends `thinking=false`; without LM, ace-synth sees `audio_codes: (none)` and fails or misbehaves.
-   */
-  const taskType = String(body.task_type ?? body.taskType ?? "").toLowerCase();
-  return taskType === "lego" || taskType === "repaint" || taskType === "cover";
+/** Resolve a legacy LM path field to the exact registry filename expected by upstream. */
+export function resolveLmModelName(body: Record<string, unknown>): string {
+  const resolved = resolveLmPath(body);
+  return resolved ? basename(resolved) : "";
 }
 
 export function resolveLmPath(body: Record<string, unknown>): string {
@@ -154,38 +152,37 @@ export function resolveLmPath(body: Record<string, unknown>): string {
   return config.lmModelPath;
 }
 
-export function resolveDitPath(body: Record<string, unknown>): string {
+/** Resolve a frontend model label to the exact DiT registry filename expected by upstream. */
+export function resolveSynthModelName(body: Record<string, unknown>): string {
   const taskType = String(body.task_type ?? body.taskType ?? "").toLowerCase();
-  /** Lego phase must use DiT base; turbo/SFT do not support lego (acestep.cpp examples/lego.sh). */
-  if (taskType === "lego") {
+  /** Lego requires a base/SFT DiT; preserve the proxy's base-model selection. */
+  if (taskType === "lego" || taskType === "extract" || taskType === "complete") {
     const basePath = config.legoDitPath;
-    if (basePath) return basePath;
+    if (basePath) return basename(basePath);
     throw new Error(
-      'Lego requires acestep-v15-base DiT (*.gguf with "v15-base" in the name). Add it to ACESTEP_MODELS_DIR or set ACESTEP_MODEL_MAP JSON with "acestep-v15-base": "<file.gguf>".'
+      `${taskType} requires an acestep-v15-base or SFT DiT in ACESTEP_MODELS_DIR`
     );
   }
 
   const modelName = typeof body.model === "string" ? body.model.trim() : "";
   if (modelName) {
-    if (config.modelMap[modelName]) return config.modelMap[modelName];
+    if (config.modelMap[modelName]) return basename(config.modelMap[modelName]!);
     const scanned = config.scannedModelMap;
-    if (scanned[modelName]) return scanned[modelName];
+    if (scanned[modelName]) return basename(scanned[modelName]!);
     const known = [...Object.keys(config.modelMap), ...Object.keys(scanned)].sort().join(", ") || "(none)";
     throw new Error(
       `Unknown model "${modelName}". Known: ${known}. Use GET /v1/models to list available models.`
     );
   }
-  if (!config.ditModelPath) {
-    throw new Error(
-      "No DiT model: set ACESTEP_DIT_MODEL or ACESTEP_MODELS_DIR with a v15-base or v15-turbo .gguf"
-    );
-  }
-  return config.ditModelPath;
+
+  if (!config.modelsDir) return "";
+  const configured = config.modelMap[config.defaultModel] ?? config.scannedModelMap[config.defaultModel];
+  return configured ? basename(configured) : config.defaultModel;
 }
 
 export function resolvedModelName(body: Record<string, unknown>): string {
   const modelName = typeof body.model === "string" ? body.model.trim() : "";
-  return modelName || config.defaultModel;
+  return modelName || resolveSynthModelName(body) || config.defaultModel;
 }
 
 async function exec(
@@ -207,7 +204,10 @@ async function exec(
   });
   let captured = "";
   if (quiet) {
-    const [out, err] = await Promise.all([proc.stdout!.text(), proc.stderr!.text()]);
+    const [out, err] = await Promise.all([
+      new Response(proc.stdout as ReadableStream<Uint8Array>).text(),
+      new Response(proc.stderr as ReadableStream<Uint8Array>).text(),
+    ]);
     captured = (err || out).trim();
   }
   const code = await proc.exited;
@@ -281,47 +281,37 @@ export async function runPipeline(taskId: string): Promise<void> {
 
   try {
     await mkdir(jobDir, { recursive: true });
-    /** Uploaded or path-based source for cover/repaint/lego (not repaint-only). */
-    const rawSrcForRepaint = String(body.src_audio_path ?? body.reference_audio_path ?? "").trim();
-    const reqJson = apiToRequestJson(body);
-    let srcWavDurationSec: number | null = null;
-    if (rawSrcForRepaint) {
-      srcWavDurationSec = await clampRepaintingToSourceAudio(
-        reqJson,
-        toAbsolutePath(resolveReferenceAudioPath(rawSrcForRepaint)),
-        body,
-        { taskId }
-      );
-    }
-    /** Align `duration` with repainting window for lego/repaint/cover (see applySegmentTargetDuration). */
-    applySegmentTargetDuration(reqJson, body, { taskId });
-    /** DAW/UI glitches can yield sub-second masks (e.g. 0–0.1s) → unusable `duration`; fall back to full-clip semantics. */
-    collapseDegenerateRepaintWindow(reqJson, body, srcWavDurationSec, { taskId });
+    /** Uploaded or path-based source for cover/repaint/lego. */
+    const rawSourceAudio = String(body.src_audio_path ?? body.reference_audio_path ?? "").trim();
+    const lora = config.loraPath;
+    const reqJson = apiToRequestJson(body, {
+      synthModel: resolveSynthModelName(body),
+      lmModel: resolveLmModelName(body),
+      adapter: lora ? basename(lora) : "",
+      adapterScale: config.loraScale,
+    });
 
     await writeFile(requestPath, JSON.stringify(reqJson, null, 0));
 
-    /** ace-lm: `--request <json> --lm <gguf>` per acestep.cpp README */
+    /** Official CLI binaries discover and select models through a shared registry directory. */
     const binDir = config.acestepBinDir;
     const aceLm = join(binDir, process.platform === "win32" ? "ace-lm.exe" : "ace-lm");
-    /** ace-synth: default MP3 128 kbps; `--wav` for WAV (stereo 48 kHz). */
     const aceSynth = join(binDir, process.platform === "win32" ? "ace-synth.exe" : "ace-synth");
 
-    const lmPath = resolveLmPath(body);
-    const needLm = shouldRunAceLm(body, reqJson);
-    const runLm = Boolean(lmPath && needLm);
-
-    console.log(
-      `[acestep-api] ${taskId} request: thinking=${parseFormBoolean(body.thinking, false)} use_format=${parseFormBoolean(body.use_format ?? body.useFormat ?? body.format, false)} sample_mode=${parseFormBoolean(body.sample_mode ?? body.sampleMode, false)} needLm=${needLm} lmConfigured=${Boolean(lmPath?.trim())}`
-    );
-
-    if (needLm && !lmPath) {
-      throw new Error(
-        "ACESTEP_LM_MODEL (or lm_model_path) required for lego/repaint/cover (src audio) or when thinking, use_format, or sample_mode is enabled"
-      );
+    const modelsDir = config.modelsDir ? toAbsolutePath(config.modelsDir) : "";
+    if (!modelsDir) {
+      throw new Error("ACESTEP_MODELS_DIR is required by the official acestep.cpp runtime");
     }
 
-    if (runLm) {
-      await exec(jobDir, aceLm, ["--request", toAbsolutePath(requestPath), "--lm", toAbsolutePath(lmPath!)], {
+    const lmModelName = String(reqJson.lm_model ?? "");
+    const needLm = shouldRunAceLm(body, reqJson);
+
+    console.log(
+      `[acestep-api] ${taskId} request: thinking=${parseFormBoolean(body.thinking, false)} use_format=${parseFormBoolean(body.use_format ?? body.useFormat ?? body.format, false)} sample_mode=${parseFormBoolean(body.sample_mode ?? body.sampleMode, false)} needLm=${needLm} lmModel=${lmModelName || "(registry default)"}`
+    );
+
+    if (needLm) {
+      await exec(jobDir, aceLm, ["--models", modelsDir, "--request", toAbsolutePath(requestPath)], {
         taskId,
         phase: "ace-lm",
       });
@@ -334,21 +324,14 @@ export async function runPipeline(taskId: string): Promise<void> {
       numbered.push(request0Path);
     }
 
-    const embedding = config.embeddingModelPath;
-    const vae = config.vaeModelPath;
-    if (!embedding || !vae) {
-      throw new Error("ACESTEP_EMBEDDING_MODEL and ACESTEP_VAE_MODEL required");
-    }
-
-    const ditPath = resolveDitPath(body);
     const modelLabel = resolvedModelName(body);
 
-    const audioFmt = String(body.audio_format ?? body.audioFormat ?? "mp3").toLowerCase();
-    const wantWav = audioFmt === "wav";
+    const outputFormat = String(reqJson.output_format ?? "mp3").toLowerCase();
+    const wantWav = outputFormat.startsWith("wav");
 
-    const synthArgs: string[] = [];
-    if (rawSrcForRepaint) {
-      const resolvedSrc = resolveReferenceAudioPath(rawSrcForRepaint);
+    const synthArgs: string[] = ["--models", modelsDir];
+    if (rawSourceAudio) {
+      const resolvedSrc = resolveReferenceAudioPath(rawSourceAudio);
       if (
         !isPathWithin(resolvedSrc, resolve(config.tmpDir)) &&
         !isPathWithin(resolvedSrc, resolve(config.audioStorageDir))
@@ -358,29 +341,14 @@ export async function runPipeline(taskId: string): Promise<void> {
       synthArgs.push("--src-audio", toAbsolutePath(resolvedSrc));
     }
     synthArgs.push("--request", ...numbered.map(toAbsolutePath));
-    synthArgs.push(
-      "--embedding",
-      toAbsolutePath(embedding),
-      "--dit",
-      toAbsolutePath(ditPath),
-      "--vae",
-      toAbsolutePath(vae)
-    );
 
-    const lora = config.loraPath;
     if (lora) {
-      synthArgs.push("--lora", toAbsolutePath(lora), "--lora-scale", String(config.loraScale));
+      synthArgs.push("--adapters", dirname(toAbsolutePath(lora)));
     }
     const vc = config.vaeChunk;
     const vo = config.vaeOverlap;
     if (vc) synthArgs.push("--vae-chunk", vc);
     if (vo) synthArgs.push("--vae-overlap", vo);
-
-    if (wantWav) {
-      synthArgs.push("--wav");
-    } else {
-      synthArgs.push("--mp3-bitrate", String(config.mp3Bitrate));
-    }
 
     await exec(jobDir, aceSynth, synthArgs, { taskId, phase: "ace-synth" });
 
@@ -394,7 +362,7 @@ export async function runPipeline(taskId: string): Promise<void> {
     await mkdir(config.audioStorageDir, { recursive: true });
 
     const metas0 = await readResultMetas(numbered[0]!);
-    const lmLabel = lmPath ? String(body.lm_model_path ?? "acestep-5Hz-lm") : "";
+    const lmLabel = needLm ? lmModelName || "registry-default" : "";
 
     const items: Array<{
       file: string;
@@ -438,7 +406,7 @@ export async function runPipeline(taskId: string): Promise<void> {
         },
         generation_info: "acestep.cpp",
         seed_value: metaSource.seed_value,
-        lm_model: typeof body.lm_model_path === "string" ? body.lm_model_path : lmLabel || "",
+        lm_model: lmLabel,
         dit_model: modelLabel,
       });
     }

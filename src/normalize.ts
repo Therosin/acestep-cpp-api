@@ -1,7 +1,6 @@
 /**
  * acestep.cpp rejects repaint when repainting_end <= repainting_start (in resolved seconds).
  * If both bounds are set in the request and end <= start, clear to **-1** (ace-synth “unset” default).
- * DAW beat vs second mismatches on short audio are fixed in `clampRepaintingToSourceAudio` (worker).
  */
 export function normalizeRepaintingBounds(body: Record<string, unknown>): Record<string, unknown> {
   const toNum = (v: unknown): number | null => {

@@ -1,4 +1,4 @@
-/** Env-based config. Binaries: https://github.com/audiohacking/acestep.cpp/releases/tag/v0.0.3 */
+/** Environment-based API, runtime, model, queue, and storage configuration. */
 import { join, resolve } from "path";
 import { scanModelsDirectory, type ModelScanResult } from "./modelScan";
 import {
@@ -6,7 +6,6 @@ import {
   resolveModelMapPaths,
   resolveAcestepBinDir,
   toAbsolutePath,
-  listGgufFiles,
 } from "./paths";
 
 function parseModelMap(raw: string): Record<string, string> {
@@ -66,7 +65,7 @@ export const config = {
   port: parseInt(process.env.ACESTEP_API_PORT ?? "8001", 10),
   apiKey: process.env.ACESTEP_API_KEY ?? "",
 
-  /** Directory with `ace-lm` / `ace-synth` (bundled `acestep-runtime/bin` or `ACESTEP_BIN_DIR`). */
+  /** Directory containing the `ace-lm` and `ace-synth` runtime executables. */
   get acestepBinDir() {
     return resolveAcestepBinDir();
   },
@@ -76,31 +75,6 @@ export const config = {
     const e = process.env.ACESTEP_LM_MODEL ?? process.env.ACESTEP_LM_MODEL_PATH ?? "";
     if (e.trim()) return resolveModelFile(e);
     return joinIfDir(getScan().lm);
-  },
-
-  get embeddingModelPath() {
-    const e = process.env.ACESTEP_EMBEDDING_MODEL ?? "";
-    if (e.trim()) return resolveModelFile(e);
-    return joinIfDir(getScan().embedding);
-  },
-
-  /**
-   * Default DiT when no `model` name: **base** first (lego-safe; see examples/lego.sh).
-   * Override with ACESTEP_DIT_MODEL.
-   */
-  get ditModelPath() {
-    const e = process.env.ACESTEP_DIT_MODEL ?? process.env.ACESTEP_CONFIG_PATH ?? "";
-    if (e.trim()) return resolveModelFile(e);
-    const s = getScan();
-    if (s.ditBase) return joinIfDir(s.ditBase);
-    if (s.ditTurbo) return joinIfDir(s.ditTurbo);
-    return "";
-  },
-
-  get vaeModelPath() {
-    const e = process.env.ACESTEP_VAE_MODEL ?? "";
-    if (e.trim()) return resolveModelFile(e);
-    return joinIfDir(getScan().vae);
   },
 
   /**
@@ -119,6 +93,7 @@ export const config = {
       out[logical] = join(abs, basename);
     };
     add("acestep-v15-base", s.ditBase);
+    add("acestep-v15-sft", s.ditSft);
     add("acestep-v15-turbo", s.ditTurbo);
     add("acestep-v15-turbo-shift3", s.ditTurboShift3);
     return out;
@@ -166,7 +141,7 @@ export const config = {
 
     const dir = this.modelsDir;
     if (dir) {
-      const scanned = listGgufFiles(dir);
+      const scanned = getScan().ditModels ?? [];
       if (scanned.length > 0) {
         return allowed ? scanned.filter((n) => allowed.has(n)) : scanned;
       }
@@ -178,14 +153,14 @@ export const config = {
 
   /**
    * Model name → resolved file path map derived from scanning `modelsDir`.
-   * Used by `resolveDitPath` so per-request `model` accepts discovered filenames.
+   * Used by `resolveSynthModelName` so per-request `model` accepts discovered filenames.
    * Only populated when `ACESTEP_MODEL_MAP` is not set.
    */
   get scannedModelMap(): Record<string, string> {
     if (Object.keys(getModelMapRaw()).length > 0) return {};
     const dir = this.modelsDir;
     if (!dir) return {};
-    const files = listGgufFiles(dir);
+    const files = getScan().ditModels ?? [];
     const out: Record<string, string> = {};
     for (const f of files) {
       out[f] = resolveModelFile(f);
@@ -201,23 +176,27 @@ export const config = {
     if (explicit) return explicit;
     const mm = this.modelMap;
     if (mm["acestep-v15-base"]?.trim()) return "acestep-v15-base";
+    if (mm["acestep-v15-sft"]?.trim()) return "acestep-v15-sft";
+    if (mm["acestep-v15-turbo"]?.trim()) return "acestep-v15-turbo";
     const envKeys = Object.keys(getModelMapRaw());
     if (envKeys.length > 0) return envKeys[0]!;
     const dir = this.modelsDir;
     if (dir) {
-      const scanned = listGgufFiles(dir);
-      const baseFile = scanned.find((f) => /v15-base/i.test(f));
-      if (baseFile) return baseFile;
+      const scanned = getScan().ditModels ?? [];
+      const preferred = scanned.find((f) => /v15-base/i.test(f)) ??
+        scanned.find((f) => /v15.*sft/i.test(f) && !/turbo/i.test(f)) ??
+        scanned.find((f) => /v15-turbo/i.test(f));
+      if (preferred) return preferred;
       if (scanned.length > 0) return scanned[0]!;
     }
     return "acestep-v15-base";
   },
 
-  /** Resolved path for lego DiT (base only; turbo does not support lego per acestep.cpp examples). */
+  /** Resolved path for source tasks that require a base or SFT DiT. */
   get legoDitPath() {
     const m = config.modelMap["acestep-v15-base"];
     if (m?.trim()) return m;
-    return joinIfDir(getScan().ditBase);
+    return joinIfDir(getScan().ditBase ?? getScan().ditSft);
   },
 
   avgJobWindow: parseInt(process.env.ACESTEP_AVG_WINDOW ?? "50", 10),
@@ -236,7 +215,8 @@ export function describeModelAutoconfig(): string[] {
   lines.push(`    LM (5Hz):           ${s.lm ?? "— (set ACESTEP_LM_MODEL if missing)"}`);
   lines.push(`    Embedding:          ${s.embedding ?? "—"}`);
   lines.push(`    VAE:                ${s.vae ?? "—"}`);
-  lines.push(`    DiT base (lego):    ${s.ditBase ?? "— (required for lego; see acestep.cpp examples/lego.sh)"}`);
+  lines.push(`    DiT base:           ${s.ditBase ?? "—"}`);
+  lines.push(`    DiT SFT:            ${s.ditSft ?? "—"}`);
   lines.push(`    DiT turbo:          ${s.ditTurbo ?? "—"}`);
   lines.push(`    DiT turbo + shift:  ${s.ditTurboShift3 ?? "—"}`);
   lines.push(`    Default logical model: ${config.defaultModel} (override: ACESTEP_DEFAULT_MODEL)`);

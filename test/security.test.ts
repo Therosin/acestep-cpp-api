@@ -4,7 +4,7 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { resolve, join, sep } from "path";
 import { isPathWithin } from "../src/paths";
-import { resolveLmPath, resolveDitPath } from "../src/worker";
+import { resolveLmPath, resolveSynthModelName } from "../src/worker";
 
 // ---------------------------------------------------------------------------
 // Helpers: simulate what the /v1/audio handler does after the fix
@@ -115,11 +115,11 @@ describe("resolveLmPath security", () => {
 });
 
 // ---------------------------------------------------------------------------
-// resolveDitPath: per-request model must be a known registered model
+// resolveSynthModelName: per-request model must be a known registered model
 // ---------------------------------------------------------------------------
 
-describe("resolveDitPath security", () => {
-  const envKeys = ["ACESTEP_MODEL_MAP", "ACESTEP_DIT_MODEL", "ACESTEP_CONFIG_PATH", "ACESTEP_MODELS_DIR", "ACESTEP_MODEL_PATH", "MODELS_DIR"];
+describe("resolveSynthModelName security", () => {
+  const envKeys = ["ACESTEP_MODEL_MAP", "ACESTEP_MODELS_DIR", "ACESTEP_MODEL_PATH", "MODELS_DIR"];
   let savedEnv: Record<string, string | undefined> = {};
 
   beforeEach(() => {
@@ -138,13 +138,12 @@ describe("resolveDitPath security", () => {
 
   test("unknown model name throws", () => {
     process.env.ACESTEP_MODEL_MAP = JSON.stringify({ turbo: "turbo.gguf" });
-    process.env.ACESTEP_DIT_MODEL = "/models/default.gguf";
-    expect(() => resolveDitPath({ model: "../../etc/passwd" })).toThrow(/Unknown model/);
+    expect(() => resolveSynthModelName({ model: "../../etc/passwd" })).toThrow(/Unknown model/);
   });
 
   test("known model map name does not throw", () => {
     process.env.ACESTEP_MODELS_DIR = "/models";
     process.env.ACESTEP_MODEL_MAP = JSON.stringify({ turbo: "turbo.gguf" });
-    expect(() => resolveDitPath({ model: "turbo" })).not.toThrow();
+    expect(resolveSynthModelName({ model: "turbo" })).toBe("turbo.gguf");
   });
 });
